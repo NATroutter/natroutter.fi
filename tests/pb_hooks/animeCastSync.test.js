@@ -264,3 +264,103 @@ test("the MAL client id never reaches a log line or field", () => {
 	assert.ok(app.logs.length > 0);
 	assert.ok(!JSON.stringify(app.logs).includes("mal-client-secret"));
 });
+
+const VOICES_HOOK = path.join(__dirname, "..", "..", ".pb_hooks", "animeVoicesSync.pb.js");
+const charactersPage = fs.readFileSync(path.join(FIXTURES, "mal", "anime-61987-characters.html"), "utf8");
+const { buildCharacterData } = require("../../.pb_hooks/lib/characters.js");
+
+function knownCast() {
+	const meta = {};
+	const characters = castFixture.data.map((entry) => {
+		meta[String(entry.node.id)] = { role: entry.role, favorites: 1 };
+		return {
+			id: "c" + entry.node.id,
+			character_id: entry.node.id,
+			data: buildCharacterData(entry.node, null),
+			fetched_at: ago(48 * 3600000),
+		};
+	});
+	return { characters, meta };
+}
+
+test("a voices save made while the cast run waits for MAL survives the cast save", () => {
+	const { characters, meta } = knownCast();
+	const app = createFakeApp({
+		collections: {
+			anime_series: [
+				{
+					id: "s1",
+					anime_id: 61987,
+					title: "Show",
+					characters: characters.map((c) => c.id),
+					character_meta: meta,
+					cast_fetched_at: ago(48 * 3600000),
+				},
+			],
+			anime_characters: characters,
+			sync_status: [],
+		},
+		copyOnRead: true,
+	});
+	const voices = loadHook(VOICES_HOOK, { app, http: () => respond(200, charactersPage), env: {}, now: NOW });
+	let voiceRuns = 0;
+	run({
+		app,
+		http: () => {
+			if (voiceRuns === 0) {
+				voiceRuns++;
+				voices.runCron("Sync Anime Voices");
+			}
+			return respond(200, castFixture);
+		},
+	});
+	assert.strictEqual(voiceRuns, 1);
+	const jinshi = app.records("anime_characters").find((r) => r.get("character_id") === 156096);
+	assert.strictEqual(jinshi.get("fetched_at"), NOW.toISOString());
+	assert.strictEqual(jinshi.get("voices_by_anime")["61987"].length, 5);
+	assert.ok(jinshi.get("data").voices.length > 0);
+	const record = app.records("anime_series")[0];
+	assert.strictEqual(record.get("cast_fetched_at"), NOW.toISOString());
+	assert.strictEqual(record.get("dubbed"), true);
+	assert.strictEqual(record.get("voices_fetched_at"), NOW.toISOString());
+	const state = JSON.parse(record.getString("sync_state"));
+	assert.strictEqual(state.cast.failures, 0);
+	assert.strictEqual(state.voices.failures, 0);
+});
+
+test("a voices save made before a cast failure survives the failure save", () => {
+	const { characters, meta } = knownCast();
+	const app = createFakeApp({
+		collections: {
+			anime_series: [
+				{ id: "s1", anime_id: 61987, character_meta: meta, cast_fetched_at: ago(48 * 3600000) },
+			],
+			anime_characters: characters,
+			sync_status: [],
+		},
+		copyOnRead: true,
+	});
+	const voices = loadHook(VOICES_HOOK, { app, http: () => respond(200, charactersPage), env: {}, now: NOW });
+	run({
+		app,
+		http: () => {
+			voices.runCron("Sync Anime Voices");
+			return respond(500, "oops");
+		},
+	});
+	const record = app.records("anime_series")[0];
+	assert.strictEqual(record.get("dubbed"), true);
+	assert.strictEqual(record.get("voices_fetched_at"), NOW.toISOString());
+	const state = JSON.parse(record.getString("sync_state"));
+	assert.strictEqual(state.voices.failures, 0);
+	assert.strictEqual(state.cast.failures, 1);
+});
+
+test("remaining leaves out the shows this run saved when finds return copies", () => {
+	const app = createFakeApp({
+		collections: { anime_series: [1, 2, 3, 4, 5].map((id) => ({ anime_id: id })), anime_characters: [], sync_status: [] },
+		copyOnRead: true,
+	});
+	run({ app, http: () => respond(200, { data: [], paging: {} }) });
+	assert.strictEqual(infoLines(app)[0][1], "[AnimeCastSync] updated 3 shows, 0 failed, 2 still missing cast");
+});

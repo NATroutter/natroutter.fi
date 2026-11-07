@@ -74,16 +74,42 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 	let anilistOk = false
 	let anilistFailure = ""
 	const shows = []
+	const updatedIds = {}
 	let updated = 0
 	let failed = 0
+
+	// The loaded list only picks the due shows. Cron jobs run at the same time and a save writes every column,
+	// so every write goes to a copy read right before it, with only this hook's fields and sync_state entry changed.
+	// Throws when the record is gone, for example deleted during the run.
+	const reload = (record) => deps.app.findRecordById("anime_series", record.id)
+
+	function failShow(record, animeId, title, message, status) {
+		logLine(deps.log, "error", "[AnimeDetailsSync] " + message, {
+			anime_id: animeId,
+			title: title,
+			status: status,
+			error: message,
+		})
+		failed++
+		shows.push({ anime_id: animeId, title: title, result: "failed", error: message, status: status })
+		try {
+			const fresh = reload(record)
+			markKindFailed(fresh, "details", message, now)
+			deps.app.save(fresh)
+		} catch (err) {
+			logLine(deps.log, "error", `[AnimeDetailsSync] Failed to save anime ${animeId}: ${err}`, {
+				anime_id: animeId,
+				title: title,
+				status: 0,
+				error: String(err),
+			})
+		}
+		alerts.failure("details", message)
+	}
 
 	for (const record of due) {
 		const animeId = record.get("anime_id")
 		const title = record.getString("title")
-		const failShow = (error, status) => {
-			failed++
-			shows.push({ anime_id: animeId, title: title, result: "failed", error: error, status: status })
-		}
 
 		gap()
 		const mal = fetchAnimeDetails(deps, animeId)
@@ -93,25 +119,7 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 					? `MAL details request failed: ${mal.error} (anime ${animeId})`
 					: `MAL details status ${mal.status} (anime ${animeId})`
 				: `MAL details were empty (anime ${animeId})`
-			logLine(deps.log, "error", "[AnimeDetailsSync] " + message, {
-				anime_id: animeId,
-				title: title,
-				status: mal.status,
-				error: message,
-			})
-			failShow(message, mal.status)
-			markKindFailed(record, "details", message, now)
-			try {
-				$app.save(record)
-			} catch (err) {
-				logLine(deps.log, "error", `[AnimeDetailsSync] Failed to save anime ${animeId}: ${err}`, {
-					anime_id: animeId,
-					title: title,
-					status: 0,
-					error: String(err),
-				})
-			}
-			alerts.failure("details", message)
+			failShow(record, animeId, title, message, mal.status)
 			continue
 		}
 
@@ -156,11 +164,12 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 			mangaById: mangaById,
 			previous: readJson(record, "details", null),
 		})
-		record.set("details", details)
-		record.set("details_fetched_at", now.toISOString())
-		markKindOk(record, "details")
 		try {
-			$app.save(record)
+			const fresh = reload(record)
+			fresh.set("details", details)
+			fresh.set("details_fetched_at", now.toISOString())
+			markKindOk(fresh, "details")
+			deps.app.save(fresh)
 		} catch (err) {
 			logLine(deps.log, "error", `[AnimeDetailsSync] Failed to save anime ${animeId}: ${err}`, {
 				anime_id: animeId,
@@ -168,11 +177,13 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 				status: 0,
 				error: String(err),
 			})
-			failShow(`could not save anime ${animeId}`, 0)
+			failed++
+			shows.push({ anime_id: animeId, title: title, result: "failed", error: `could not save anime ${animeId}`, status: 0 })
 			alerts.failure("details", `could not save anime ${animeId}`)
 			continue
 		}
 		updated++
+		updatedIds[record.id] = true
 		shows.push(describeShow(animeId, title, details, relations.ok))
 		alerts.success("details")
 	}
@@ -180,7 +191,11 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 	if (anilistFailure) alerts.failure("manga_relations", anilistFailure)
 	else if (anilistOk) alerts.success("manga_relations")
 
-	const remaining = countMissing(allSeries, "details_fetched_at")
+	// The loaded copies are not updated by the saves, so the shows saved in this run are left out
+	const remaining = countMissing(
+		allSeries.filter((record) => !updatedIds[record.id]),
+		"details_fetched_at",
+	)
 	logLine(
 		deps.log,
 		"info",

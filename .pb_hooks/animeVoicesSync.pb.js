@@ -36,8 +36,14 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 
 	const shows = []
 	const dubbedIds = []
+	const updatedIds = {}
 	let updated = 0
 	let failed = 0
+
+	// The loaded list only picks the due shows. Cron jobs run at the same time and a save writes every column,
+	// so every write goes to a copy read right before it, with only this hook's fields and sync_state entry changed.
+	// Throws when the record is gone, for example deleted during the run.
+	const reload = (record) => deps.app.findRecordById("anime_series", record.id)
 
 	function failShow(record, animeId, message, immediate, status) {
 		const title = record.getString("title")
@@ -49,9 +55,10 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 		})
 		failed++
 		shows.push({ anime_id: animeId, title: title, result: "failed", error: message, status: status })
-		markKindFailed(record, "voices", message, now)
 		try {
-			deps.app.save(record)
+			const fresh = reload(record)
+			markKindFailed(fresh, "voices", message, now)
+			deps.app.save(fresh)
 		} catch (err) {
 			logLine(deps.log, "error", `[AnimeVoicesSync] Failed to save anime ${animeId}: ${err}`, {
 				anime_id: animeId,
@@ -64,6 +71,8 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 		else alerts.failure("voices", message)
 	}
 
+	// Runs right before the character's save and after the network call, so it is the fresh copy that keeps
+	// what the cast sync saved for this character in the meantime
 	function findCharacter(characterId) {
 		try {
 			return deps.app.findFirstRecordByFilter("anime_characters", "character_id = {:id}", { id: characterId })
@@ -153,11 +162,12 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 			continue
 		}
 
-		record.set("dubbed", page.dubbed)
-		record.set("voices_fetched_at", now.toISOString())
-		markKindOk(record, "voices")
 		try {
-			deps.app.save(record)
+			const fresh = reload(record)
+			fresh.set("dubbed", page.dubbed)
+			fresh.set("voices_fetched_at", now.toISOString())
+			markKindOk(fresh, "voices")
+			deps.app.save(fresh)
 		} catch (err) {
 			logLine(deps.log, "error", `[AnimeVoicesSync] Failed to save anime ${animeId}: ${err}`, {
 				anime_id: animeId,
@@ -171,12 +181,17 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 			continue
 		}
 		updated++
+		updatedIds[record.id] = true
 		shows.push(describePage(animeId, title, page))
 		if (page.dubbed) dubbedIds.push(animeId)
 		alerts.success("voices")
 	}
 
-	const remaining = countMissing(allSeries, "voices_fetched_at")
+	// The loaded copies are not updated by the saves, so the shows saved in this run are left out
+	const remaining = countMissing(
+		allSeries.filter((record) => !updatedIds[record.id]),
+		"voices_fetched_at",
+	)
 	logLine(
 		deps.log,
 		"info",

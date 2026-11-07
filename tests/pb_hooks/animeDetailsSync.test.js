@@ -316,3 +316,139 @@ test("neither the MAL client id nor the Gotify token reaches a log line or field
 	assert.ok(!text.includes("gotify-token-secret"));
 	assert.ok(!text.includes("gotify.test"));
 });
+
+const CAST_HOOK = path.join(__dirname, "..", "..", ".pb_hooks", "animeCastSync.pb.js");
+const castFixture = fixture("mal-api", "anime-61987-characters.json");
+
+test("a cast save made while the details run waits for MAL survives the details save", () => {
+	const app = createFakeApp({
+		collections: {
+			anime_series: [{ id: "s1", anime_id: 61987, title: "Show" }],
+			anime_characters: [],
+			sync_status: [],
+		},
+		copyOnRead: true,
+	});
+	const cast = loadHook(CAST_HOOK, {
+		app,
+		http: () => respond(200, castFixture),
+		env: { MAL_CLIENT_ID: "client-id" },
+		now: NOW,
+	});
+	const mal = router();
+	let castRuns = 0;
+	const hook = loadHook(HOOK, {
+		app,
+		http: (opts) => {
+			if (opts.url.includes("/v2/anime/") && castRuns === 0) {
+				castRuns++;
+				cast.runCron("Sync Anime Cast");
+			}
+			return mal(opts);
+		},
+		env: { MAL_CLIENT_ID: "client-id" },
+		now: NOW,
+	});
+	hook.runCron(CRON);
+	assert.strictEqual(castRuns, 1);
+	const record = app.records("anime_series")[0];
+	assert.strictEqual(record.getStringSlice("characters").length, 32);
+	assert.strictEqual(record.get("cast_fetched_at"), NOW.toISOString());
+	assert.strictEqual(record.get("details_fetched_at"), NOW.toISOString());
+	assert.strictEqual(JSON.parse(record.getString("details")).trailer_youtube_id, "YvNvvUeCztE");
+	const state = JSON.parse(record.getString("sync_state"));
+	assert.strictEqual(state.cast.failures, 0);
+	assert.strictEqual(state.details.failures, 0);
+});
+
+test("a cast save made before a details failure survives the failure save", () => {
+	const app = createFakeApp({
+		collections: { anime_series: [{ id: "s1", anime_id: 61987, title: "Show" }], anime_characters: [], sync_status: [] },
+		copyOnRead: true,
+	});
+	const cast = loadHook(CAST_HOOK, {
+		app,
+		http: () => respond(200, castFixture),
+		env: { MAL_CLIENT_ID: "client-id" },
+		now: NOW,
+	});
+	const hook = loadHook(HOOK, {
+		app,
+		http: () => {
+			cast.runCron("Sync Anime Cast");
+			return respond(500, "oops");
+		},
+		env: { MAL_CLIENT_ID: "client-id" },
+		now: NOW,
+	});
+	hook.runCron(CRON);
+	const record = app.records("anime_series")[0];
+	assert.strictEqual(record.getStringSlice("characters").length, 32);
+	assert.strictEqual(record.get("cast_fetched_at"), NOW.toISOString());
+	const state = JSON.parse(record.getString("sync_state"));
+	assert.strictEqual(state.cast.failures, 0);
+	assert.strictEqual(state.details.failures, 1);
+});
+
+test("a show deleted during the run is a failed show and the next show is still saved", () => {
+	const app = createFakeApp({
+		collections: {
+			anime_series: [
+				{ id: "gone", anime_id: 1, title: "Gone" },
+				{ id: "s2", anime_id: 61987, title: "Show" },
+			],
+			sync_status: [],
+		},
+		copyOnRead: true,
+	});
+	const mal = router();
+	const hook = loadHook(HOOK, {
+		app,
+		http: (opts) => {
+			if (opts.url.includes("/v2/anime/1?")) {
+				const rows = app.records("anime_series");
+				rows.splice(
+					rows.findIndex((r) => r.id === "gone"),
+					1,
+				);
+			}
+			return mal(opts);
+		},
+		env: { MAL_CLIENT_ID: "client-id" },
+		now: NOW,
+	});
+	hook.runCron(CRON);
+	const rows = app.records("anime_series");
+	assert.deepStrictEqual(
+		rows.map((r) => r.id),
+		["s2"],
+	);
+	assert.strictEqual(rows[0].get("details_fetched_at"), NOW.toISOString());
+	const [, , fields] = infoLines(app)[0];
+	assert.strictEqual(fields.updated, 1);
+	assert.strictEqual(fields.failed, 1);
+	assert.deepStrictEqual(fields.shows[0], {
+		anime_id: 1,
+		title: "Gone",
+		result: "failed",
+		error: "could not save anime 1",
+		status: 0,
+	});
+	const gone = errorLines(app).find(([, , f]) => f.anime_id === 1);
+	assert.match(gone[2].error, /no rows in result set/);
+});
+
+test("remaining leaves out the shows this run saved when finds return copies", () => {
+	const app = createFakeApp({
+		collections: { anime_series: [1, 2, 3, 4, 5].map((id) => ({ anime_id: id })), sync_status: [] },
+		copyOnRead: true,
+	});
+	const hook = loadHook(HOOK, {
+		app,
+		http: router({ anilist: () => respond(200, { data: { Media: { relations: { edges: [] } } } }) }),
+		env: { MAL_CLIENT_ID: "client-id" },
+		now: NOW,
+	});
+	hook.runCron(CRON);
+	assert.strictEqual(infoLines(app)[0][1], "[AnimeDetailsSync] updated 3 shows, 0 failed, 2 still missing details");
+});

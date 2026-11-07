@@ -4,6 +4,9 @@ function isPlainValue(value) {
 	return value !== null && typeof value === "object";
 }
 
+// The field data behind every fake record, so a copy on read app can copy and save whole rows
+const recordData = new WeakMap();
+
 function createRecord(collectionName, fields) {
 	const data = {};
 	for (const [key, value] of Object.entries(fields || {})) data[key] = value;
@@ -29,7 +32,12 @@ function createRecord(collectionName, fields) {
 			return Array.isArray(value) ? value : [];
 		},
 	};
+	recordData.set(record, data);
 	return record;
+}
+
+function copyRecord(record) {
+	return createRecord(record.collectionName, JSON.parse(JSON.stringify(recordData.get(record))));
 }
 
 function parseFilter(filter, params) {
@@ -50,17 +58,24 @@ function compareValues(a, b) {
 	return a < b ? -1 : 1;
 }
 
-function createFakeApp({ collections } = {}) {
+// With copyOnRead every find returns an independent copy and save writes the whole row, like PocketBase.
+// A hook then only sees what another hook saved when it reads the record again.
+// By default a find returns the stored record itself, which most tests rely on.
+function createFakeApp({ collections, copyOnRead } = {}) {
 	const store = new Map();
 	let nextId = 1;
+	let nextRowId = 1;
 	const logs = [];
 
+	// Seeded rows get an id when they have none, so findRecordById can tell them apart
 	for (const [name, rows] of Object.entries(collections || {})) {
 		store.set(
 			name,
-			rows.map((row) => createRecord(name, row)),
+			rows.map((row) => createRecord(name, row.id ? row : Object.assign({ id: "row_" + nextRowId++ }, row))),
 		);
 	}
+
+	const read = (record) => (copyOnRead ? copyRecord(record) : record);
 
 	const list = (name) => {
 		if (!store.has(name)) store.set(name, []);
@@ -90,17 +105,28 @@ function createFakeApp({ collections } = {}) {
 				});
 			}
 			const start = offset > 0 ? offset : 0;
-			return limit > 0 ? rows.slice(start, start + limit) : rows.slice(start);
+			return (limit > 0 ? rows.slice(start, start + limit) : rows.slice(start)).map(read);
 		},
 		findFirstRecordByFilter(collection, filter, params) {
 			const rows = matching(collection, filter, params);
 			if (rows.length === 0) throw new Error("sql: no rows in result set");
-			return rows[0];
+			return read(rows[0]);
+		},
+		findRecordById(collection, id) {
+			const found = list(collection).find((record) => record.id === id);
+			if (!found) throw new Error("sql: no rows in result set");
+			return read(found);
 		},
 		save(record) {
 			if (!record.id) record.set("id", "rec_" + nextId++);
 			const rows = list(record.collectionName);
-			if (!rows.includes(record)) rows.push(record);
+			if (!copyOnRead) {
+				if (!rows.includes(record)) rows.push(record);
+				return;
+			}
+			const index = rows.findIndex((row) => row.id === record.id);
+			if (index === -1) rows.push(copyRecord(record));
+			else rows[index] = copyRecord(record);
 		},
 		logger() {
 			// Extra fields are key and value pairs like in slog. An odd count would become !BADKEY in PocketBase.

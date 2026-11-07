@@ -345,3 +345,78 @@ test("handles at most 2 shows per run", () => {
 	const done = app.records("anime_series").filter((r) => r.get("voices_fetched_at") === NOW.toISOString());
 	assert.strictEqual(done.length, 2);
 });
+
+const CAST_HOOK = path.join(__dirname, "..", "..", ".pb_hooks", "animeCastSync.pb.js");
+
+function copyOnReadApp(series) {
+	return createFakeApp({
+		collections: { anime_series: series, anime_characters: castRecords(), sync_status: [] },
+		copyOnRead: true,
+	});
+}
+
+function castHook(app) {
+	return loadHook(CAST_HOOK, { app, http: () => respond(200, castFixture), env: { MAL_CLIENT_ID: "id" }, now: NOW });
+}
+
+test("a cast save made while the voices run waits for MAL survives the voices save", () => {
+	const app = copyOnReadApp([seriesRow({ id: "s1", title: "Show", characters: ["old"], cast_fetched_at: ago(48 * 3600000) })]);
+	const cast = castHook(app);
+	let castRuns = 0;
+	const hook = loadHook(HOOK, {
+		app,
+		http: (opts) => {
+			if (opts.url.includes("gotify")) return respond(200, {});
+			if (castRuns === 0) {
+				castRuns++;
+				cast.runCron("Sync Anime Cast");
+			}
+			return respond(200, page);
+		},
+		env: ENV,
+		now: NOW,
+	});
+	hook.runCron(CRON);
+	assert.strictEqual(castRuns, 1);
+	const series = app.records("anime_series")[0];
+	assert.strictEqual(series.getStringSlice("characters").length, 32);
+	assert.strictEqual(series.get("cast_fetched_at"), NOW.toISOString());
+	assert.strictEqual(series.get("dubbed"), true);
+	assert.strictEqual(series.get("voices_fetched_at"), NOW.toISOString());
+	const state = JSON.parse(series.getString("sync_state"));
+	assert.strictEqual(state.cast.failures, 0);
+	assert.strictEqual(state.voices.failures, 0);
+	const jinshi = app.records("anime_characters").find((r) => r.get("character_id") === 156096);
+	assert.strictEqual(jinshi.get("fetched_at"), NOW.toISOString());
+	assert.strictEqual(jinshi.get("voices_by_anime")["61987"].length, 5);
+});
+
+test("a cast save made before a voices failure survives the failure save", () => {
+	const app = copyOnReadApp([seriesRow({ id: "s1", title: "Show", characters: ["old"], cast_fetched_at: ago(48 * 3600000) })]);
+	const cast = castHook(app);
+	const hook = loadHook(HOOK, {
+		app,
+		http: (opts) => {
+			if (opts.url.includes("gotify")) return respond(200, {});
+			cast.runCron("Sync Anime Cast");
+			return respond(500, "oops");
+		},
+		env: ENV,
+		now: NOW,
+	});
+	hook.runCron(CRON);
+	const series = app.records("anime_series")[0];
+	assert.strictEqual(series.getStringSlice("characters").length, 32);
+	assert.strictEqual(series.get("cast_fetched_at"), NOW.toISOString());
+	const state = JSON.parse(series.getString("sync_state"));
+	assert.strictEqual(state.cast.failures, 0);
+	assert.strictEqual(state.voices.failures, 1);
+});
+
+test("remaining leaves out the shows this run saved when finds return copies", () => {
+	const app = copyOnReadApp([seriesRow({ anime_id: 1 }), seriesRow({ anime_id: 2 }), seriesRow({ anime_id: 3 })]);
+	const hook = loadHook(HOOK, { app, http: () => respond(200, page), env: {}, now: NOW });
+	hook.runCron(CRON);
+	const lines = infoLines(app);
+	assert.strictEqual(lines[0][1], "[AnimeVoicesSync] updated 2 shows, 0 failed, 1 still missing voices");
+});
