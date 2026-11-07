@@ -81,6 +81,40 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 		}
 	}
 
+	// True when the show already has voices: the dub flag, or stored voices of this show on one of the page's characters
+	function hadVoices(record, animeId, page) {
+		if (record.get("dubbed") === true) return true
+		for (const entry of page.characters) {
+			const character = findCharacter(entry.mal_id)
+			if (!character) continue
+			const byAnime = readJson(character, "voices_by_anime", {}) || {}
+			const stored = byAnime[String(animeId)]
+			if (Array.isArray(stored) && stored.length > 0) return true
+		}
+		return false
+	}
+
+	// A page that lost its voice actors, or whose actors all lost their language, most likely means MAL changed
+	// the markup. Saving it would wipe the voices and the dub flag, so it is a failure instead.
+	// Returns the error message, or "" when the page looks fine.
+	function layoutError(record, animeId, page) {
+		let actors = 0
+		let withLanguage = 0
+		for (const character of page.characters) {
+			for (const actor of character.voice_actors) {
+				actors++
+				if (actor.language) withLanguage++
+			}
+		}
+		if (actors > 0 && withLanguage === 0) {
+			return `MAL characters page has no voice actor languages, the layout may have changed (anime ${animeId})`
+		}
+		if (page.characters.length > 0 && actors === 0 && hadVoices(record, animeId, page)) {
+			return `MAL characters page has no voice actors, the layout may have changed (anime ${animeId})`
+		}
+		return ""
+	}
+
 	// Counts for the run summary: characters with voices, distinct voice actors and the languages they speak
 	function describePage(animeId, title, page) {
 		let withVoices = 0
@@ -130,6 +164,11 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 		const meta = readJson(record, "character_meta", {})
 		if (page.characters.length === 0 && meta && Object.keys(meta).length > 0) {
 			failShow(record, animeId, `MAL characters page layout may have changed (anime ${animeId})`, true, result.status)
+			continue
+		}
+		const pageError = layoutError(record, animeId, page)
+		if (pageError) {
+			failShow(record, animeId, pageError, true, result.status)
 			continue
 		}
 

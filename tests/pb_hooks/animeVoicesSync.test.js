@@ -420,3 +420,94 @@ test("remaining leaves out the shows this run saved when finds return copies", (
 	const lines = infoLines(app);
 	assert.strictEqual(lines[0][1], "[AnimeVoicesSync] updated 2 shows, 0 failed, 1 still missing voices");
 });
+
+const { mergeVoices } = require("../../.pb_hooks/lib/characters.js");
+
+const NO_ACTORS = "MAL characters page has no voice actors, the layout may have changed (anime 61987)";
+const NO_LANGUAGES = "MAL characters page has no voice actor languages, the layout may have changed (anime 61987)";
+// MAL renamed the class of the voice actor rows, so every character parses without voice actors
+const renamedRows = page.split("js-anime-character-va-lang").join("js-anime-va-row");
+const jinshiActors = parseCharactersPage(page).characters.find((c) => c.mal_id === 156096).voice_actors;
+const jinshiNode = castFixture.data.find((entry) => entry.node.id === 156096).node;
+
+// The cast with Jinshi's 5 voice actors already stored for this show
+function castWithJinshiVoices() {
+	const byAnime = { 61987: jinshiActors };
+	return castRecords({
+		156096: { voices_by_anime: byAnime, data: buildCharacterData(jinshiNode, { voices: mergeVoices(byAnime) }) },
+	});
+}
+
+function pageRun(html, series, characters) {
+	return run({
+		series: [series],
+		characters,
+		http: (opts) => (opts.url.includes("gotify") ? respond(200, {}) : respond(200, html)),
+	});
+}
+
+function assertNothingWritten(app, hook, message, series) {
+	const record = app.records("anime_series")[0];
+	assert.strictEqual(record.get("voices_fetched_at"), series.voices_fetched_at);
+	assert.strictEqual(record.get("dubbed"), series.dubbed);
+	assert.strictEqual(JSON.parse(record.getString("sync_state")).voices.failures, 1);
+	assert.strictEqual(statusOf(app, "voices").get("last_error"), message);
+	assert.strictEqual(statusOf(app, "voices").get("alerting"), true);
+	assert.strictEqual(gotifyCalls(hook).length, 1);
+	const [, summary, fields] = infoLines(app)[0];
+	const remaining = series.voices_fetched_at ? 0 : 1;
+	assert.strictEqual(summary, `[AnimeVoicesSync] updated 0 shows, 1 failed, ${remaining} still missing voices`);
+	assert.strictEqual(fields.failed, 1);
+	assert.deepStrictEqual(fields.shows, [{ anime_id: 61987, title: "Show", result: "failed", error: message, status: 200 }]);
+	const errors = errorLines(app);
+	assert.strictEqual(errors.length, 1);
+	assert.deepStrictEqual(errors[0][2], { anime_id: 61987, title: "Show", status: 200, error: message });
+}
+
+test("renamed voice actor rows take nothing from a dubbed show with stored voices and alert at once", () => {
+	assert.strictEqual(jinshiActors.length, 5);
+	const series = seriesRow({ title: "Show", dubbed: true, voices_fetched_at: ago(48 * 3600000) });
+	const { app, hook } = pageRun(renamedRows, series, castWithJinshiVoices());
+	assertNothingWritten(app, hook, NO_ACTORS, series);
+	const jinshi = app.records("anime_characters").find((r) => r.get("character_id") === 156096);
+	assert.deepStrictEqual(copy(jinshi.get("voices_by_anime")["61987"]), jinshiActors);
+	assert.deepStrictEqual(copy(jinshi.get("data").voices), mergeVoices({ 61987: jinshiActors }));
+	for (const record of app.records("anime_characters")) {
+		if (record.get("character_id") !== 156096) assert.strictEqual(record.get("voices_by_anime"), undefined);
+	}
+});
+
+test("renamed voice actor rows alert for a show with stored voices even without the dub flag", () => {
+	const series = seriesRow({ title: "Show", dubbed: false, voices_fetched_at: ago(48 * 3600000) });
+	const { app, hook } = pageRun(renamedRows, series, castWithJinshiVoices());
+	assertNothingWritten(app, hook, NO_ACTORS, series);
+});
+
+test("renamed voice actor rows alert for a dubbed show without stored voices", () => {
+	const series = seriesRow({ title: "Show", dubbed: true, voices_fetched_at: ago(48 * 3600000) });
+	const { app, hook } = pageRun(renamedRows, series, castRecords());
+	assertNothingWritten(app, hook, NO_ACTORS, series);
+});
+
+test("a page without voice actors is valid data for a show without stored voices or dub flag", () => {
+	const { app, hook } = pageRun(renamedRows, seriesRow({ title: "Show", dubbed: false }), castRecords());
+	const record = app.records("anime_series")[0];
+	assert.strictEqual(record.get("voices_fetched_at"), NOW.toISOString());
+	assert.strictEqual(record.get("dubbed"), false);
+	assert.strictEqual(JSON.parse(record.getString("sync_state")).voices.failures, 0);
+	assert.strictEqual(gotifyCalls(hook).length, 0);
+	for (const character of app.records("anime_characters")) {
+		assert.deepStrictEqual(copy(character.get("voices_by_anime")), { 61987: [] });
+	}
+});
+
+test("a page whose voice actors all lack a language alerts at once and writes nothing", () => {
+	const noLanguages = page.replace(/(js-anime-character-language[^>]*>)[^<]*</g, "$1<");
+	assert.ok(parseCharactersPage(noLanguages).characters.some((c) => c.voice_actors.length > 0));
+	const series = seriesRow({ title: "Show", dubbed: false });
+	const { app, hook } = pageRun(noLanguages, series, castRecords());
+	assertNothingWritten(app, hook, NO_LANGUAGES, series);
+	for (const character of app.records("anime_characters")) {
+		assert.strictEqual(character.get("voices_by_anime"), undefined);
+	}
+});
