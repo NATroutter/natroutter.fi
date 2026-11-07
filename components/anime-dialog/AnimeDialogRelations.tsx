@@ -25,7 +25,9 @@ export const AnimeDialogRelations = memo(function AnimeDialogRelations({
 			<div className="grid min-w-0 w-full grid-cols-1 gap-3 xl:grid-cols-2">
 				{entries.map((entry) => {
 					const relationType = entry.type;
-					const relationName = entry.relation.toLowerCase();
+					// Older saved details can lack the relation name, so it falls back like .pb_hooks/lib/details.js does
+					const relationLabel = entry.relation || "Other";
+					const relationName = relationLabel.toLowerCase();
 					const shouldOpenInternalAnime =
 						relationType === "anime" && (relationName === "prequel" || relationName === "sequel");
 					const relationCardClass =
@@ -43,7 +45,7 @@ export const AnimeDialogRelations = memo(function AnimeDialogRelations({
 								)}
 							</div>
 							<div className="min-w-0 pr-12">
-								<h3 className="truncate text-sm font-semibold">{entry.relation}</h3>
+								<h3 className="truncate text-sm font-semibold">{relationLabel}</h3>
 								<p className="mt-2 truncate text-sm text-muted">{entry.name}</p>
 							</div>
 						</>

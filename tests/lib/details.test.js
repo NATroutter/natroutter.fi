@@ -118,3 +118,37 @@ test("buildDetails tolerates missing related_anime, videos and pictures", () => 
 		relations: [],
 	})
 })
+
+test("buildDetails skips null and id-less related_anime entries", () => {
+	const good = { node: { id: 2, title: "Kept" }, relation_type_formatted: "Sequel" };
+	const details = buildDetails({
+		malDetails: { id: 1, related_anime: [null, { node: { title: "No id" } }, { relation_type_formatted: "Other" }, good] },
+		mangaRelations: [],
+		mangaById: {},
+		previous: null,
+	});
+	assert.deepStrictEqual(
+		details.relations.map((r) => r.mal_id),
+		[2],
+	);
+});
+
+test("buildDetails names a relation by relation_type and then Other when the formatted name is missing", () => {
+	const details = buildDetails({
+		malDetails: {
+			id: 1,
+			related_anime: [
+				{ node: { id: 2, title: "A" }, relation_type: "side_story" },
+				{ node: { id: 3, title: "B" } },
+				{ node: { id: 4, title: "C" }, relation_type_formatted: "", relation_type: "" },
+			],
+		},
+		mangaRelations: [],
+		mangaById: {},
+		previous: null,
+	});
+	assert.deepStrictEqual(
+		details.relations.map((r) => r.relation),
+		["side_story", "Other", "Other"],
+	);
+});

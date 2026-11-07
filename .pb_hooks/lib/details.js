@@ -42,10 +42,10 @@ function buildDetails(input) {
 	const relations = []
 	const related = Array.isArray(malDetails.related_anime) ? malDetails.related_anime : []
 	for (let i = 0; i < related.length; i++) {
-		const node = related[i].node
-		if (!node) continue
+		const node = related[i] && related[i].node
+		if (!node || node.id === null || node.id === undefined) continue
 		relations.push({
-			relation: related[i].relation_type_formatted,
+			relation: related[i].relation_type_formatted || related[i].relation_type || "Other",
 			type: "anime",
 			mal_id: node.id,
 			name: node.title,

@@ -41,6 +41,8 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 
 	const shows = []
 	const updatedIds = {}
+	// Failures of the run, reported in one alert call at the end so the streak counts runs
+	const runFailures = []
 	let updated = 0
 	let failed = 0
 
@@ -71,7 +73,7 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 				error: String(err),
 			})
 		}
-		alerts.failure("cast", message)
+		runFailures.push({ message: message })
 	}
 
 	// Set while a show is handled: how many of its characters had no record yet
@@ -90,26 +92,25 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 		}
 	}
 
-	let first = true
-	for (const record of due) {
-		const animeId = record.get("anime_id")
-		const title = record.getString("title")
-		if (!first) deps.sleep(REQUEST_GAP_MS)
-		first = false
-
+	function syncShow(record, animeId, title) {
 		const result = fetchCast(deps, animeId)
 		if (!result.ok) {
+			// A 200 that still failed is a paging problem, the error says which
 			const message =
 				result.status === 0
 					? `MAL cast request failed: ${result.error} (anime ${animeId})`
-					: `MAL cast status ${result.status} (anime ${animeId})`
+					: result.status === 200
+						? `${result.error} (anime ${animeId})`
+						: `MAL cast status ${result.status} (anime ${animeId})`
 			failShow(record, animeId, message, result.status)
-			continue
+			return
 		}
 
-		if (result.cast.length === 0 && record.getStringSlice("characters").length > 0) {
+		// Entries without a node id cannot become a character record, they are skipped
+		const cast = result.cast.filter((entry) => entry && entry.node && entry.node.id !== undefined && entry.node.id !== null)
+		if (cast.length === 0 && record.getStringSlice("characters").length > 0) {
 			failShow(record, animeId, `MAL cast was empty for a show with a known cast (anime ${animeId})`, result.status)
-			continue
+			return
 		}
 
 		const ids = []
@@ -117,7 +118,7 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 		let mainCharacters = 0
 		let saveFailed = false
 		newCharacters = 0
-		for (const entry of result.cast) {
+		for (const entry of cast) {
 			const node = entry.node
 			try {
 				const character = findOrCreateCharacter(node.id)
@@ -141,7 +142,7 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 		}
 		if (saveFailed) {
 			failShow(record, animeId, `could not save the cast of anime ${animeId}`, 0)
-			continue
+			return
 		}
 
 		try {
@@ -160,8 +161,8 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 			})
 			failed++
 			shows.push({ anime_id: animeId, title: title, result: "failed", error: `could not save anime ${animeId}`, status: 0 })
-			alerts.failure("cast", `could not save anime ${animeId}`)
-			continue
+			runFailures.push({ message: `could not save anime ${animeId}` })
+			return
 		}
 		updated++
 		updatedIds[record.id] = true
@@ -173,8 +174,22 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 			new_characters: newCharacters,
 			main_characters: mainCharacters,
 		})
-		alerts.success("cast")
 	}
+
+	let first = true
+	for (const record of due) {
+		const animeId = record.get("anime_id")
+		if (!first) deps.sleep(REQUEST_GAP_MS)
+		first = false
+		try {
+			syncShow(record, animeId, record.getString("title"))
+		} catch (err) {
+			// Bad data of one show must never stall the kind: the show is marked failed and backs off
+			failShow(record, animeId, `unexpected error for anime ${animeId}: ${err}`, 0)
+		}
+	}
+
+	alerts.runResult("cast", runFailures)
 
 	// The loaded copies are not updated by the saves, so the shows saved in this run are left out
 	const remaining = countMissing(

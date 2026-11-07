@@ -277,3 +277,40 @@ test("a failed list request logs the status and error as fields and no summary",
 	assert.strictEqual(errors[0][2].status, 500);
 	assert.strictEqual(errors[0][2].error, "MAL list status 500");
 });
+
+const listStatus = (app) => app.records("sync_status").find((r) => r.get("kind") === "list");
+
+test("list pages wait the request gap between them", () => {
+	const next = "https://api.myanimelist.net/v2/users/NATroutter/animelist?offset=1000";
+	const { hook } = run({
+		http: (opts) =>
+			opts.url === FIRST_URL
+				? respond(200, { data: [entry(1, "One")], paging: { next } })
+				: respond(200, { data: [entry(2, "Two")] }),
+	});
+	assert.strictEqual(hook.httpCalls.length, 2);
+	assert.deepStrictEqual(hook.sleeps, [1000]);
+});
+
+test("a paging.next outside the MAL API is a failure that writes nothing", () => {
+	for (const next of ["https://evil.example/v2/users/NATroutter/animelist?offset=1000", "http://api.myanimelist.net/v2/x"]) {
+		const { app, hook } = run({ http: () => respond(200, { data: [entry(1, "One")], paging: { next } }) });
+		assert.strictEqual(hook.httpCalls.length, 1);
+		assert.strictEqual(app.records("anime_series").length, 0);
+		assert.strictEqual(listStatus(app).get("consecutive_failures"), 1);
+		assert.strictEqual(listStatus(app).get("last_error"), "MAL list paging.next is not a MAL API URL");
+		assert.deepStrictEqual(infoLines(app), []);
+	}
+});
+
+test("list paging past 20 pages is a failure that writes nothing", () => {
+	const next = "https://api.myanimelist.net/v2/users/NATroutter/animelist?offset=1000";
+	const { app, hook } = run({ http: () => respond(200, { data: [entry(1, "One")], paging: { next } }) });
+	assert.strictEqual(hook.httpCalls.length, 20);
+	assert.strictEqual(app.records("anime_series").length, 0);
+	assert.strictEqual(listStatus(app).get("last_error"), "MAL list paging went past 20 pages");
+	const errors = app.logs.filter(([level]) => level === "error");
+	assert.strictEqual(errors.length, 1);
+	assert.strictEqual(errors[0][2].error, "MAL list paging went past 20 pages");
+	assert.strictEqual(errors[0][2].status, 200);
+});

@@ -213,3 +213,11 @@ test("does not save an empty snapshot when RSS has no items", () => {
 	assert.strictEqual(app.records("anime_history").length, 0);
 	assert.ok(app.logs.some(([level]) => level === "warn" || level === "error"));
 });
+
+test("an out of range numeric entity is dropped instead of breaking the run", () => {
+	const rss = rssWith(rssItem(1, "Bad &#99999999;entity &#x110000;&middot; ok", 3, "Sat, 07 Nov 2026 01:00:00 +0000"));
+	const { app } = run({ http: () => respond(200, rss) });
+	const saved = app.records("anime_history");
+	assert.strictEqual(saved.length, 1);
+	assert.strictEqual(saved[0].get("data").data[0].entry.name, "Bad entity · ok");
+});

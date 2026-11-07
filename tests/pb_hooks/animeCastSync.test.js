@@ -364,3 +364,54 @@ test("remaining leaves out the shows this run saved when finds return copies", (
 	run({ app, http: () => respond(200, { data: [], paging: {} }) });
 	assert.strictEqual(infoLines(app)[0][1], "[AnimeCastSync] updated 3 shows, 0 failed, 2 still missing cast");
 });
+
+test("cast entries without a node or a node id are skipped and the show is saved", () => {
+	const body = { data: [{ role: "Main" }, { node: {}, role: "Main" }, null].concat(castFixture.data), paging: {} };
+	const { app } = run({ series: [{ anime_id: 61987, title: "Show" }], http: () => respond(200, body) });
+	const record = app.records("anime_series")[0];
+	assert.strictEqual(record.getStringSlice("characters").length, 32);
+	assert.strictEqual(record.get("cast_fetched_at"), NOW.toISOString());
+	assert.strictEqual(JSON.parse(record.getString("sync_state")).cast.failures, 0);
+	assert.strictEqual(app.records("anime_characters").length, 32);
+	assert.strictEqual(infoLines(app)[0][2].shows[0].characters, 32);
+});
+
+test("an unexpected error in one show marks it failed and the next show is still saved", () => {
+	const app = createFakeApp({
+		collections: { anime_series: [{ anime_id: 1, title: "Broken" }, { anime_id: 2 }], anime_characters: [], sync_status: [] },
+	});
+	const broken = app.records("anime_series")[0];
+	broken.getStringSlice = () => {
+		throw new Error("broken record");
+	};
+	run({ app, http: () => respond(200, { data: [], paging: {} }) });
+	const message = "unexpected error for anime 1: Error: broken record";
+	assert.strictEqual(JSON.parse(broken.getString("sync_state")).cast.last_error, message);
+	assert.strictEqual(app.records("anime_series")[1].get("cast_fetched_at"), NOW.toISOString());
+	const [, , fields] = infoLines(app)[0];
+	assert.strictEqual(fields.failed, 1);
+	assert.strictEqual(fields.updated, 1);
+	assert.deepStrictEqual(fields.shows[0], { anime_id: 1, title: "Broken", result: "failed", error: message, status: 0 });
+	assert.strictEqual(statusOf(app, "cast").get("consecutive_failures"), 1);
+});
+
+test("cast paging past 20 pages is a failed show that keeps the known cast", () => {
+	const more = { data: [{ node: { id: 1 }, role: "Main" }], paging: { next: "https://api.myanimelist.net/v2/anime/61987/characters?offset=1" } };
+	const { app, hook } = run({
+		series: [{ anime_id: 61987, title: "Show", characters: ["a"], cast_fetched_at: ago(48 * 3600000) }],
+		http: () => respond(200, more),
+	});
+	assert.strictEqual(hook.httpCalls.length, 20);
+	const record = app.records("anime_series")[0];
+	assert.deepStrictEqual(record.getStringSlice("characters"), ["a"]);
+	assert.strictEqual(app.records("anime_characters").length, 0);
+	const message = "MAL cast paging went past 20 pages (anime 61987)";
+	assert.strictEqual(JSON.parse(record.getString("sync_state")).cast.last_error, message);
+	assert.deepStrictEqual(infoLines(app)[0][2].shows[0], {
+		anime_id: 61987,
+		title: "Show",
+		result: "failed",
+		error: message,
+		status: 200,
+	});
+});

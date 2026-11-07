@@ -2,7 +2,8 @@
 // Details, cast and voices are filled by other hooks. New records only get dubbed: false on top.
 // A run that fetched the list writes one summary log line, the changed and new shows are in its fields.
 cronAdd("Sync Anime List", "* * * * *", () => {
-	const { MAL_API_BASE, MAL_USERNAME } = require(`${__hooks}/lib/config.js`)
+	const { MAL_API_BASE, MAL_USERNAME, REQUEST_GAP_MS } = require(`${__hooks}/lib/config.js`)
+	const { MAX_PAGES } = require(`${__hooks}/lib/malApi.js`)
 	const { requestJson } = require(`${__hooks}/lib/request.js`)
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
 	const { readDate, readJson } = require(`${__hooks}/lib/records.js`)
@@ -46,15 +47,31 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 		return
 	}
 
-	// Collect every page first so a failure on any page writes nothing
+	// Logs and reports a failed list fetch, the run then writes nothing
+	const failList = (message, status) => {
+		logLine(deps.log, "error", "[AnimeListSync] " + message, { status: status, error: message })
+		alerts.failure("list", message)
+	}
+
+	// Collect every page first so a failure on any page writes nothing.
+	// paging.next is followed only to the MAL API and for at most MAX_PAGES pages.
 	const entries = []
 	let nextUrl = `${MAL_API_BASE}/users/${MAL_USERNAME}/animelist?fields=${FIELDS}&limit=1000&sort=list_updated_at&nsfw=1`
+	let pages = 0
 	while (nextUrl) {
+		if (pages >= MAX_PAGES) {
+			failList("MAL list paging went past " + MAX_PAGES + " pages", 200)
+			return
+		}
+		if (nextUrl.indexOf(MAL_API_BASE + "/") !== 0) {
+			failList("MAL list paging.next is not a MAL API URL", 200)
+			return
+		}
+		if (pages > 0) deps.sleep(REQUEST_GAP_MS)
+		pages++
 		const res = requestJson(deps, nextUrl, { headers: { "X-MAL-CLIENT-ID": clientId }, timeout: LIST_REQUEST_TIMEOUT_SECONDS })
 		if (!res.ok) {
-			const message = res.status === 0 ? "MAL list request failed: " + res.error : "MAL list status " + res.status
-			logLine(deps.log, "error", "[AnimeListSync] " + message, { status: res.status, error: message })
-			alerts.failure("list", message)
+			failList(res.status === 0 ? "MAL list request failed: " + res.error : "MAL list status " + res.status, res.status)
 			return
 		}
 		if (!res.json || !Array.isArray(res.json.data)) {
@@ -66,7 +83,7 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 			return
 		}
 		for (const item of res.json.data) entries.push(item)
-		nextUrl = res.json.paging && res.json.paging.next ? res.json.paging.next : ""
+		nextUrl = res.json.paging && res.json.paging.next ? String(res.json.paging.next) : ""
 	}
 
 	if (entries.length === 0) {

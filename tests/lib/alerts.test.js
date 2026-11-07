@@ -299,6 +299,62 @@ test("the token and the Gotify URL never appear in a log field", () => {
 	assert.ok(!text.includes("gotify.example"));
 });
 
+test("an immediate failure still reaches Gotify when sync_status cannot be read", () => {
+	const { alerts, app, calls } = setup();
+	app.findFirstRecordByFilter = () => {
+		throw new Error("database is locked");
+	};
+	alerts.failure("voices", "MAL characters page status 403 (anime 1)", { immediate: true });
+	assert.strictEqual(calls.length, 1);
+	assert.strictEqual(calls[0].headers["X-Gotify-Key"], "secret-token");
+	const body = JSON.parse(calls[0].body);
+	assert.strictEqual(body.title, "natroutter.fi: voices broken");
+	assert.strictEqual(body.priority, 8);
+	assert.strictEqual(
+		body.message,
+		"voices failed, the alert state could not be read: MAL characters page status 403 (anime 1)",
+	);
+	assert.strictEqual(app.records("sync_status").length, 0);
+});
+
+test("a normal failure sends nothing when sync_status cannot be read", () => {
+	const { alerts, app, calls } = setup();
+	app.findFirstRecordByFilter = () => {
+		throw new Error("database is locked");
+	};
+	alerts.failure("voices", "MAL characters page status 500 (anime 1)");
+	assert.strictEqual(calls.length, 0);
+});
+
+test("runResult records one failure that sums up the run", () => {
+	const { alerts, app, calls } = setup();
+	alerts.runResult("details", [{ message: "a" }, { message: "b" }, { message: "c" }]);
+	const record = savedStatus(app, "details");
+	assert.strictEqual(record.get("consecutive_failures"), 1);
+	assert.strictEqual(record.get("last_error"), "3 failures: a | b | c");
+	assert.strictEqual(calls.length, 0);
+});
+
+test("runResult keeps a single message as it is and alerts at once when one failure is immediate", () => {
+	const single = setup();
+	single.alerts.runResult("voices", [{ message: "only one" }]);
+	assert.strictEqual(savedStatus(single.app, "voices").get("last_error"), "only one");
+	assert.strictEqual(single.calls.length, 0);
+
+	const immediate = setup();
+	immediate.alerts.runResult("voices", [{ message: "a" }, { message: "b", immediate: true }]);
+	assert.strictEqual(immediate.calls.length, 1);
+	assert.strictEqual(savedStatus(immediate.app, "voices").get("alerting"), true);
+});
+
+test("runResult records a success for a run without failures", () => {
+	const { alerts, app } = setup({ status: statusRecord({ consecutive_failures: 2 }) });
+	alerts.runResult("details", []);
+	const record = savedStatus(app, "details");
+	assert.strictEqual(record.get("consecutive_failures"), 0);
+	assert.strictEqual(record.get("last_success_at"), NOW.toISOString());
+});
+
 test("stale thresholds match the plan", () => {
 	assert.deepStrictEqual(STALE_THRESHOLDS_MS, {
 		list: 30 * 60000,

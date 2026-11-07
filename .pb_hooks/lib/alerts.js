@@ -121,10 +121,17 @@ function createAlerts(deps, now) {
 
 	function failure(kind, message, options) {
 		const immediate = !!(options && options.immediate);
-		const record = loadStatus(deps, kind);
-		if (record === null) return;
-		const failures = (Number(record.get("consecutive_failures")) || 0) + 1;
 		const error = String(message).slice(0, MAX_ERROR_LENGTH);
+		const record = loadStatus(deps, kind);
+		if (record === null) {
+			// Without the alert state there is no throttle, so only an immediate failure goes out, straight to Gotify
+			if (immediate) {
+				const text = kind + " failed, the alert state could not be read: " + error;
+				sendGotify(deps, "natroutter.fi: " + kind + " broken", text, 8, alertFields(kind, 0, false, true, error));
+			}
+			return;
+		}
+		const failures = (Number(record.get("consecutive_failures")) || 0) + 1;
 		record.set("consecutive_failures", failures);
 		record.set("last_failure_at", nowIso);
 		record.set("last_error", error);
@@ -171,7 +178,24 @@ function createAlerts(deps, now) {
 		deps.app.save(record);
 	}
 
-	return { success: success, failure: failure };
+	// One alert call per run, so the failure streak counts runs and not shows.
+	// failures is the run's list of { message, immediate }: one failure call sums them up, an empty list is a success.
+	function runResult(kind, failures) {
+		if (failures.length === 0) {
+			success(kind);
+			return;
+		}
+		const messages = [];
+		let immediate = false;
+		for (let i = 0; i < failures.length; i++) {
+			messages.push(failures[i].message);
+			if (failures[i].immediate) immediate = true;
+		}
+		const text = messages.length === 1 ? messages[0] : messages.length + " failures: " + messages.join(" | ");
+		failure(kind, text, { immediate: immediate });
+	}
+
+	return { success: success, failure: failure, runResult: runResult };
 }
 
 module.exports = { STALE_THRESHOLDS_MS, sendGotify, createAlerts };

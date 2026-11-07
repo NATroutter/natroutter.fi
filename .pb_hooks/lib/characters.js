@@ -4,11 +4,33 @@
 
 const { bbcodeToText } = require("./malText.js");
 
+// The image MAL itself shows for a character without a picture
+const NO_PICTURE_URL = "https://cdn.myanimelist.net/images/questionmark_23.gif";
+
+function imagesOf(url) {
+	return {
+		jpg: { image_url: url },
+		webp: { image_url: url, small_image_url: url },
+	};
+}
+
+function hasPreviousImage(previousData) {
+	const images = previousData && previousData.images;
+	return !!(images && images.jpg && images.jpg.image_url);
+}
+
+// A key MAL leaves out entirely keeps the previous value. An empty or null value replaces it.
 function buildCharacterData(node, previousData) {
-	const picture = node.main_picture && node.main_picture.medium ? node.main_picture.medium : "";
 	const nicknames = node.alternative_name ? String(node.alternative_name).split(", ") : [];
 	const first = node.first_name || "";
 	const last = node.last_name || "";
+	let images;
+	if (node.main_picture === undefined && hasPreviousImage(previousData)) {
+		images = previousData.images;
+	} else {
+		images = imagesOf(node.main_picture && node.main_picture.medium ? node.main_picture.medium : NO_PICTURE_URL);
+	}
+	const keepAbout = node.biography === undefined && previousData && previousData.about !== undefined;
 	return {
 		mal_id: node.id,
 		url: "https://myanimelist.net/character/" + node.id,
@@ -16,11 +38,8 @@ function buildCharacterData(node, previousData) {
 		name_kanji: node.name_ja || null,
 		nicknames: nicknames,
 		favorites: node.num_favorites || 0,
-		about: bbcodeToText(node.biography),
-		images: {
-			jpg: { image_url: picture },
-			webp: { image_url: picture, small_image_url: picture },
-		},
+		about: keepAbout ? previousData.about : bbcodeToText(node.biography),
+		images: images,
 		voices: previousData && Array.isArray(previousData.voices) ? previousData.voices : [],
 	};
 }

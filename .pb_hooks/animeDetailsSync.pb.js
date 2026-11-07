@@ -25,8 +25,9 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 
 	const SHOWS_PER_RUN = 3
 
-	// Counts for the run summary: relations by type and how many manga came with a cover
-	const describeShow = (animeId, title, details, anilistOk) => {
+	// Counts for the run summary: relations by type and how many manga came with a cover.
+	// anilist is "ok", "failed" or "missing" when AniList has no entry for the show.
+	const describeShow = (animeId, title, details, anilist) => {
 		let animeRelations = 0
 		let mangaRelations = 0
 		let mangaCovers = 0
@@ -45,7 +46,7 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 			anime_relations: animeRelations,
 			manga_relations: mangaRelations,
 			manga_covers: mangaCovers,
-			anilist: anilistOk ? "ok" : "failed",
+			anilist: anilist,
 		}
 	}
 
@@ -71,8 +72,10 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 		requestCount++
 	}
 
+	// Failures of the run, reported in one alert call per kind at the end so the streak counts runs
+	const runFailures = []
+	const anilistFailures = []
 	let anilistOk = false
-	let anilistFailure = ""
 	const shows = []
 	const updatedIds = {}
 	let updated = 0
@@ -104,13 +107,14 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 				error: String(err),
 			})
 		}
-		alerts.failure("details", message)
+		runFailures.push({ message: message })
 	}
 
-	for (const record of due) {
-		const animeId = record.get("anime_id")
-		const title = record.getString("title")
+	// A body without the id, or without the related_anime key at all, is not a usable answer
+	const incomplete = (body) =>
+		body.id === undefined || body.id === null || !Object.prototype.hasOwnProperty.call(body, "related_anime")
 
+	function syncShow(record, animeId, title) {
 		gap()
 		const mal = fetchAnimeDetails(deps, animeId)
 		if (!mal.ok || !mal.details) {
@@ -120,14 +124,23 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 					: `MAL details status ${mal.status} (anime ${animeId})`
 				: `MAL details were empty (anime ${animeId})`
 			failShow(record, animeId, title, message, mal.status)
-			continue
+			return
+		}
+		if (incomplete(mal.details)) {
+			failShow(record, animeId, title, `MAL details were incomplete, id or related_anime is missing (anime ${animeId})`, mal.status)
+			return
 		}
 
 		gap()
 		const relations = fetchMangaRelations(deps, animeId)
 		let mangaRelations = null
 		const mangaById = {}
-		if (relations.ok) {
+		let anilist = "failed"
+		if (relations.missing) {
+			// AniList has no entry for this show: keep its manga relations, no failure and no success
+			anilist = "missing"
+		} else if (relations.ok) {
+			anilist = "ok"
 			anilistOk = true
 			mangaRelations = relations.relations
 			for (const entry of mangaRelations) {
@@ -146,16 +159,19 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 				}
 			}
 		} else {
-			anilistFailure =
+			const anilistFailure =
 				relations.status === 0
 					? `AniList request failed: ${relations.error} (anime ${animeId})`
-					: `AniList relations status ${relations.status} (anime ${animeId})`
+					: relations.status === 200
+						? `AniList relations response was malformed: ${relations.error} (anime ${animeId})`
+						: `AniList relations status ${relations.status} (anime ${animeId})`
 			logLine(deps.log, "error", "[AnimeDetailsSync] " + anilistFailure, {
 				anime_id: animeId,
 				title: title,
 				status: relations.status,
 				error: anilistFailure,
 			})
+			anilistFailures.push({ message: anilistFailure })
 		}
 
 		const details = buildDetails({
@@ -179,17 +195,27 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 			})
 			failed++
 			shows.push({ anime_id: animeId, title: title, result: "failed", error: `could not save anime ${animeId}`, status: 0 })
-			alerts.failure("details", `could not save anime ${animeId}`)
-			continue
+			runFailures.push({ message: `could not save anime ${animeId}` })
+			return
 		}
 		updated++
 		updatedIds[record.id] = true
-		shows.push(describeShow(animeId, title, details, relations.ok))
-		alerts.success("details")
+		shows.push(describeShow(animeId, title, details, anilist))
 	}
 
-	if (anilistFailure) alerts.failure("manga_relations", anilistFailure)
-	else if (anilistOk) alerts.success("manga_relations")
+	for (const record of due) {
+		const animeId = record.get("anime_id")
+		const title = record.getString("title")
+		try {
+			syncShow(record, animeId, title)
+		} catch (err) {
+			// Bad data of one show must never stall the kind: the show is marked failed and backs off
+			failShow(record, animeId, title, `unexpected error for anime ${animeId}: ${err}`, 0)
+		}
+	}
+
+	alerts.runResult("details", runFailures)
+	if (anilistOk || anilistFailures.length > 0) alerts.runResult("manga_relations", anilistFailures)
 
 	// The loaded copies are not updated by the saves, so the shows saved in this run are left out
 	const remaining = countMissing(

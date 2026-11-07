@@ -8,6 +8,7 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 	const RSS_URL = "https://myanimelist.net/rss.php?type=rwe&u=NATroutter"
 	const MONTHS = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 }
 	const { requestText } = require(`${__hooks}/lib/request.js`)
+	const { decodeEntities } = require(`${__hooks}/lib/malText.js`)
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
 	const { readJson } = require(`${__hooks}/lib/records.js`)
 	const { countingHttp, logLine, summaryFields } = require(`${__hooks}/lib/runLog.js`)
@@ -44,15 +45,8 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 		return
 	}
 
-	const decode = (text) => text
-		.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
-		.replace(/&lt;/g, "<")
-		.replace(/&gt;/g, ">")
-		.replace(/&quot;/g, "\"")
-		.replace(/&apos;/g, "'")
-		.replace(/&#(\d+);/g, (match, code) => String.fromCodePoint(Number(code)))
-		.replace(/&#x([0-9a-f]+);/gi, (match, code) => String.fromCodePoint(parseInt(code, 16)))
-		.replace(/&amp;/g, "&") // decoded last, so "&amp;lt;" becomes "&lt;" and not "<"
+	// decodeEntities decodes in one pass and drops out of range numeric entities instead of throwing
+	const decode = (text) => decodeEntities(text.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1"))
 
 	const readTag = (xml, name) => {
 		const match = new RegExp("<" + name + ">([\\s\\S]*?)</" + name + ">").exec(xml)

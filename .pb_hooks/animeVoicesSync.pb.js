@@ -37,6 +37,8 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 	const shows = []
 	const dubbedIds = []
 	const updatedIds = {}
+	// Failures of the run, reported in one alert call at the end so the streak counts runs
+	const runFailures = []
 	let updated = 0
 	let failed = 0
 
@@ -67,8 +69,7 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 				error: String(err),
 			})
 		}
-		if (immediate) alerts.failure("voices", message, { immediate: true })
-		else alerts.failure("voices", message)
+		runFailures.push({ message: message, immediate: immediate })
 	}
 
 	// Runs right before the character's save and after the network call, so it is the fresh copy that keeps
@@ -138,38 +139,32 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 		}
 	}
 
-	let first = true
-	for (const record of due) {
-		const animeId = record.get("anime_id")
-		const title = record.getString("title")
-		if (!first) deps.sleep(REQUEST_GAP_MS)
-		first = false
-
+	// Returns true when the run should stop, because MAL may be blocking or rate limiting us
+	function syncShow(record, animeId, title) {
 		const result = requestText(deps, `${MAL_WEB_BASE}/anime/${animeId}/x/characters`)
 		if (!result.ok) {
 			if (result.status === 403 || result.status === 429) {
 				failShow(record, animeId, `MAL characters page status ${result.status} (anime ${animeId})`, true, result.status)
-				// MAL may be blocking or rate limiting us, so leave the other shows for later
-				break
+				return true
 			}
 			const message =
 				result.status === 0
 					? `MAL characters page request failed: ${result.error} (anime ${animeId})`
 					: `MAL characters page status ${result.status} (anime ${animeId})`
 			failShow(record, animeId, message, false, result.status)
-			continue
+			return false
 		}
 
 		const page = parseCharactersPage(result.text)
 		const meta = readJson(record, "character_meta", {})
 		if (page.characters.length === 0 && meta && Object.keys(meta).length > 0) {
 			failShow(record, animeId, `MAL characters page layout may have changed (anime ${animeId})`, true, result.status)
-			continue
+			return false
 		}
 		const pageError = layoutError(record, animeId, page)
 		if (pageError) {
 			failShow(record, animeId, pageError, true, result.status)
-			continue
+			return false
 		}
 
 		let saveFailed = false
@@ -198,7 +193,7 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 		}
 		if (saveFailed) {
 			failShow(record, animeId, `could not save character voices (anime ${animeId})`, false, 0)
-			continue
+			return false
 		}
 
 		try {
@@ -216,15 +211,33 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 			})
 			failed++
 			shows.push({ anime_id: animeId, title: title, result: "failed", error: `could not save anime ${animeId}`, status: 0 })
-			alerts.failure("voices", `could not save anime ${animeId}`)
-			continue
+			runFailures.push({ message: `could not save anime ${animeId}` })
+			return false
 		}
 		updated++
 		updatedIds[record.id] = true
 		shows.push(describePage(animeId, title, page))
 		if (page.dubbed) dubbedIds.push(animeId)
-		alerts.success("voices")
+		return false
 	}
+
+	let first = true
+	for (const record of due) {
+		const animeId = record.get("anime_id")
+		if (!first) deps.sleep(REQUEST_GAP_MS)
+		first = false
+		let stop = false
+		try {
+			stop = syncShow(record, animeId, record.getString("title"))
+		} catch (err) {
+			// Bad data of one show must never stall the kind: the show is marked failed and backs off
+			failShow(record, animeId, `unexpected error for anime ${animeId}: ${err}`, false, 0)
+		}
+		// MAL may be blocking or rate limiting us, so leave the other shows for later
+		if (stop) break
+	}
+
+	alerts.runResult("voices", runFailures)
 
 	// The loaded copies are not updated by the saves, so the shows saved in this run are left out
 	const remaining = countMissing(

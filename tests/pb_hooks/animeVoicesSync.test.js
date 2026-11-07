@@ -511,3 +511,29 @@ test("a page whose voice actors all lack a language alerts at once and writes no
 		assert.strictEqual(character.get("voices_by_anime"), undefined);
 	}
 });
+
+test("an unexpected error in one show marks it failed and the next show is still saved", () => {
+	const app = createFakeApp({
+		collections: {
+			anime_series: [seriesRow({ anime_id: 1, title: "Broken" }), seriesRow({ anime_id: 2 })],
+			anime_characters: castRecords(),
+			sync_status: [],
+		},
+	});
+	const broken = app.records("anime_series")[0];
+	const getString = broken.getString;
+	broken.getString = (field) => {
+		if (field === "character_meta") throw new Error("broken record");
+		return getString(field);
+	};
+	const hook = loadHook(HOOK, { app, http: () => respond(200, page), env: {}, now: NOW });
+	hook.runCron(CRON);
+	const message = "unexpected error for anime 1: Error: broken record";
+	assert.strictEqual(JSON.parse(getString("sync_state")).voices.last_error, message);
+	assert.strictEqual(app.records("anime_series")[1].get("voices_fetched_at"), NOW.toISOString());
+	const [, , fields] = infoLines(app)[0];
+	assert.strictEqual(fields.failed, 1);
+	assert.strictEqual(fields.updated, 1);
+	assert.deepStrictEqual(fields.shows[0], { anime_id: 1, title: "Broken", result: "failed", error: message, status: 0 });
+	assert.strictEqual(statusOf(app, "voices").get("consecutive_failures"), 1);
+});

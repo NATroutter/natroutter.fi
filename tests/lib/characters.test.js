@@ -60,3 +60,39 @@ test("mergeVoices dedupes and orders voice actors", () => {
 		language: "Japanese",
 	});
 });
+
+const QUESTION_MARK = "https://cdn.myanimelist.net/images/questionmark_23.gif";
+
+test("buildCharacterData uses the MAL question mark image for a character without a picture", () => {
+	for (const picture of [null, {}, { medium: "" }]) {
+		const data = buildCharacterData({ id: 7, first_name: "No", main_picture: picture, biography: "" }, null);
+		assert.strictEqual(data.images.jpg.image_url, QUESTION_MARK);
+		assert.strictEqual(data.images.webp.image_url, QUESTION_MARK);
+		assert.strictEqual(data.images.webp.small_image_url, QUESTION_MARK);
+	}
+	const fresh = buildCharacterData({ id: 7, first_name: "No" }, null);
+	assert.strictEqual(fresh.images.jpg.image_url, QUESTION_MARK);
+	assert.strictEqual(fresh.about, null);
+});
+
+test("buildCharacterData keeps the previous about and image when MAL leaves those keys out", () => {
+	const previous = buildCharacterData(maomao, null);
+	const bare = { id: maomao.id, first_name: "Maomao", num_favorites: 5 };
+	const data = buildCharacterData(bare, previous);
+	assert.strictEqual(data.about, previous.about);
+	assert.deepStrictEqual(data.images, previous.images);
+	assert.strictEqual(data.favorites, 5);
+});
+
+test("buildCharacterData replaces the previous about and image when MAL sends empty values", () => {
+	const previous = buildCharacterData(maomao, null);
+	const data = buildCharacterData({ id: maomao.id, first_name: "Maomao", biography: "", main_picture: null }, previous);
+	assert.strictEqual(data.about, null);
+	assert.strictEqual(data.images.jpg.image_url, QUESTION_MARK);
+});
+
+test("buildCharacterData does not keep an empty previous image", () => {
+	const previous = { images: { jpg: { image_url: "" }, webp: { image_url: "", small_image_url: "" } } };
+	const data = buildCharacterData({ id: 7, first_name: "No" }, previous);
+	assert.strictEqual(data.images.jpg.image_url, QUESTION_MARK);
+});

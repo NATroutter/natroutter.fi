@@ -452,3 +452,126 @@ test("remaining leaves out the shows this run saved when finds return copies", (
 	hook.runCron(CRON);
 	assert.strictEqual(infoLines(app)[0][1], "[AnimeDetailsSync] updated 3 shows, 0 failed, 2 still missing details");
 });
+
+test("a run with 3 failing shows raises the details failure streak by one", () => {
+	const { app } = run({
+		series: [{ anime_id: 1 }, { anime_id: 2 }, { anime_id: 3 }],
+		status: [{ id: "s1", kind: "details", consecutive_failures: 1, alerting: false }],
+		http: router({ mal: () => respond(500, "oops") }),
+	});
+	const status = statusOf(app, "details");
+	assert.strictEqual(status.get("consecutive_failures"), 2);
+	assert.strictEqual(
+		status.get("last_error"),
+		"3 failures: MAL details status 500 (anime 1) | MAL details status 500 (anime 2) | MAL details status 500 (anime 3)",
+	);
+});
+
+test("a run with one failing show records no details success", () => {
+	const { app } = run({
+		series: [{ anime_id: 1 }, { anime_id: 61987 }],
+		http: router({ mal: (opts) => (opts.url.includes("/anime/1?") ? respond(500, "oops") : respond(200, malDetails)) }),
+	});
+	const status = statusOf(app, "details");
+	assert.strictEqual(status.get("consecutive_failures"), 1);
+	assert.strictEqual(status.get("last_success_at"), undefined);
+	assert.strictEqual(app.records("anime_series")[1].get("details_fetched_at"), NOW.toISOString());
+});
+
+test("a details body without id or without related_anime is a failed fetch that changes nothing", () => {
+	const noId = Object.assign({}, malDetails);
+	delete noId.id;
+	const noRelated = Object.assign({}, malDetails);
+	delete noRelated.related_anime;
+	const old = { trailer_youtube_id: "old", relations: [] };
+	for (const body of [noId, noRelated]) {
+		const { app } = run({
+			series: [{ anime_id: 61987, title: "Show", details: old, details_fetched_at: ago(48 * 3600000) }],
+			http: router({ mal: () => respond(200, body) }),
+		});
+		const record = app.records("anime_series")[0];
+		assert.deepStrictEqual(JSON.parse(record.getString("details")), old);
+		assert.strictEqual(record.get("details_fetched_at"), ago(48 * 3600000));
+		const message = "MAL details were incomplete, id or related_anime is missing (anime 61987)";
+		assert.strictEqual(JSON.parse(record.getString("sync_state")).details.last_error, message);
+		assert.strictEqual(infoLines(app)[0][2].shows[0].error, message);
+		assert.strictEqual(infoLines(app)[0][2].shows[0].status, 200);
+	}
+});
+
+test("a null related_anime entry leaves the show updated", () => {
+	const body = Object.assign({}, malDetails, { related_anime: [null].concat(malDetails.related_anime) });
+	const { app } = run({ series: [{ anime_id: 61987 }], http: router({ mal: () => respond(200, body) }) });
+	const record = app.records("anime_series")[0];
+	assert.strictEqual(record.get("details_fetched_at"), NOW.toISOString());
+	assert.strictEqual(JSON.parse(record.getString("details")).relations.filter((r) => r.type === "anime").length, 5);
+	assert.strictEqual(JSON.parse(record.getString("sync_state")).details.failures, 0);
+});
+
+test("an unexpected error in one show marks it failed and the next show is still saved", () => {
+	const app = createFakeApp({
+		collections: { anime_series: [{ anime_id: 1, title: "Broken" }, { anime_id: 61987 }], sync_status: [] },
+	});
+	const broken = app.records("anime_series")[0];
+	const getString = broken.getString;
+	broken.getString = (field) => {
+		if (field === "details") throw new Error("broken record");
+		return getString(field);
+	};
+	const hook = loadHook(HOOK, { app, http: router(), env: { MAL_CLIENT_ID: "client-id" }, now: NOW });
+	hook.runCron(CRON);
+	const message = "unexpected error for anime 1: Error: broken record";
+	assert.strictEqual(JSON.parse(getString("sync_state")).details.last_error, message);
+	assert.strictEqual(app.records("anime_series")[1].get("details_fetched_at"), NOW.toISOString());
+	const [, , fields] = infoLines(app)[0];
+	assert.strictEqual(fields.updated, 1);
+	assert.strictEqual(fields.failed, 1);
+	assert.deepStrictEqual(fields.shows[0], { anime_id: 1, title: "Broken", result: "failed", error: message, status: 0 });
+});
+
+const oldManga = {
+	relation: "Adaptation",
+	type: "manga",
+	mal_id: 86769,
+	name: "Old name",
+	url: "https://myanimelist.net/manga/86769",
+	image_url: null,
+};
+
+test("an AniList 404 or null Media keeps the old manga relations and is neither a failure nor a success", () => {
+	const answers = [
+		() => respond(404, { data: { Media: null }, errors: [{ message: "Not Found.", status: 404 }] }),
+		() => respond(200, { data: { Media: null } }),
+	];
+	for (const anilist of answers) {
+		const { app } = run({
+			series: [{ anime_id: 61987, title: "Show", details: { trailer_youtube_id: null, relations: [oldManga] } }],
+			http: router({ anilist }),
+		});
+		const record = app.records("anime_series")[0];
+		const details = JSON.parse(record.getString("details"));
+		assert.deepStrictEqual(
+			details.relations.filter((r) => r.type === "manga"),
+			[oldManga],
+		);
+		assert.strictEqual(record.get("details_fetched_at"), NOW.toISOString());
+		assert.strictEqual(statusOf(app, "manga_relations"), undefined);
+		assert.strictEqual(statusOf(app, "details").get("last_success_at"), NOW.toISOString());
+		assert.deepStrictEqual(errorLines(app), []);
+		const show = infoLines(app)[0][2].shows[0];
+		assert.strictEqual(show.result, "updated");
+		assert.strictEqual(show.anilist, "missing");
+	}
+});
+
+test("a malformed AniList body is a manga_relations failure that says so", () => {
+	const { app } = run({
+		series: [{ anime_id: 61987, title: "Show" }],
+		http: router({ anilist: () => respond(200, { data: { Media: { relations: null } } }) }),
+	});
+	const message = "AniList relations response was malformed: AniList response has no relation list (anime 61987)";
+	assert.strictEqual(statusOf(app, "manga_relations").get("last_error"), message);
+	assert.strictEqual(errorLines(app)[0][2].error, message);
+	assert.strictEqual(errorLines(app)[0][2].status, 200);
+	assert.strictEqual(infoLines(app)[0][2].shows[0].anilist, "failed");
+});

@@ -172,3 +172,59 @@ test("fetchMangaRelations fails when AniList has no such media", () => {
 	assert.strictEqual(result.ok, false)
 	assert.deepStrictEqual(result.relations, [])
 })
+
+test("fetchMangaRelations reports a 404 or a null Media as missing, not as a failure", () => {
+	const cases = [
+		respond(404, { data: { Media: null }, errors: [{ message: "Not Found.", status: 404 }] }),
+		respond(404, "not found"),
+		respond(200, { data: { Media: null } }),
+	];
+	for (const response of cases) {
+		const result = fetchMangaRelations(makeDeps(response).deps, 1);
+		assert.strictEqual(result.ok, false);
+		assert.strictEqual(result.missing, true);
+		assert.deepStrictEqual(result.relations, []);
+	}
+});
+
+test("fetchMangaRelations reports network errors, other statuses and malformed bodies as failures", () => {
+	const cases = [
+		[new Error("dial tcp timeout"), 0, "dial tcp timeout"],
+		[respond(500, "boom"), 500, "HTTP 500"],
+		[respond(200, "not json"), 200, "response is not valid JSON"],
+		[respond(200, {}), 200, "AniList response has no Media"],
+		[respond(200, { data: { Media: { relations: null } } }), 200, "AniList response has no relation list"],
+	];
+	for (const [response, status, error] of cases) {
+		const result = fetchMangaRelations(makeDeps(response).deps, 1);
+		assert.strictEqual(result.ok, false);
+		assert.strictEqual(result.missing, false);
+		assert.strictEqual(result.status, status);
+		assert.strictEqual(result.error, error);
+	}
+});
+
+const castPage = (next) => ({ data: [{ node: { id: 1 }, role: "Main" }], paging: next ? { next } : {} });
+
+test("fetchCast stops after 20 pages and reports a failure without a partial cast", () => {
+	const more = "https://api.myanimelist.net/v2/anime/1/characters?offset=1";
+	const { deps, calls } = makeDeps(respond(200, castPage(more)));
+	const result = fetchCast(deps, 1);
+	assert.strictEqual(calls.length, 20);
+	assert.strictEqual(result.ok, false);
+	assert.strictEqual(result.status, 200);
+	assert.strictEqual(result.error, "MAL cast paging went past 20 pages");
+	assert.deepStrictEqual(result.cast, []);
+});
+
+test("fetchCast follows paging.next only to the MAL API", () => {
+	for (const next of ["https://evil.example/v2/anime/1/characters?offset=1", "http://api.myanimelist.net/v2/x"]) {
+		const { deps, calls } = makeDeps([respond(200, castPage(next)), respond(200, castPage(""))]);
+		const result = fetchCast(deps, 1);
+		assert.strictEqual(calls.length, 1);
+		assert.strictEqual(result.ok, false);
+		assert.strictEqual(result.status, 200);
+		assert.strictEqual(result.error, "MAL cast paging.next is not a MAL API URL");
+		assert.deepStrictEqual(result.cast, []);
+	}
+});
