@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
-const { buildCharacterData } = require("../../.pb_hooks/lib/characters.js");
+const { buildCharacterData, mergeVoices } =require("../../.pb_hooks/lib/characters.js");
 
 const cast = JSON.parse(
 	fs.readFileSync(path.join(__dirname, "..", "fixtures", "mal-api", "anime-61987-characters.json"), "utf8"),
@@ -44,4 +44,19 @@ test("buildCharacterData joins first and last name and splits nicknames", () => 
 	assert.strictEqual(data.name_kanji, null);
 	assert.deepStrictEqual(data.nicknames, ["A", "B"]);
 	assert.strictEqual(data.favorites, 0);
+});
+
+test("mergeVoices dedupes and orders voice actors", () => {
+	const jp = { mal_id: 1, name: "Ono, Daisuke", language: "Japanese", url: "https://myanimelist.net/people/1/x", image_url: "jp.jpg" };
+	const en = { mal_id: 2, name: "Smith, Ann", language: "English", url: "https://myanimelist.net/people/2/x", image_url: "en.jpg" };
+	const fr = { mal_id: 3, name: "Dupont, Luc", language: "French", url: "https://myanimelist.net/people/3/x", image_url: "fr.jpg" };
+	const merged = mergeVoices({ 10: [fr, jp], 20: [jp, en] });
+	assert.deepStrictEqual(
+		merged.map((v) => v.language),
+		["Japanese", "English", "French"],
+	);
+	assert.deepStrictEqual(merged[0], {
+		person: { mal_id: 1, url: "https://myanimelist.net/people/1/x", images: { jpg: { image_url: "jp.jpg" } }, name: "Ono, Daisuke" },
+		language: "Japanese",
+	});
 });
