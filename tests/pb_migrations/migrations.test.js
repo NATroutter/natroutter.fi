@@ -132,6 +132,33 @@ test("1794009700 then 1794009750 leave sync_status complete on a fresh database"
 	assert.deepStrictEqual(JSON.parse(JSON.stringify(status.indexes)), [STATUS_INDEX]);
 });
 
+test("1794009800 drops the Jikan era fields", () => {
+	const migration = loadMigration(path.join(MIGRATIONS, "1794009800_drop_jikan_fields.js"));
+	const app = createSchemaApp({
+		anime_series: [
+			{ name: "anime_id", type: "number", required: true },
+			{ name: "jikan_data", type: "json" },
+			{ name: "jikan_data_fetched_at", type: "date" },
+			{ name: "fetched_at", type: "date" },
+		],
+	});
+	const fields = () => app.findCollectionByNameOrId("anime_series").fields;
+	const names = () => fields().list.map((field) => field.name);
+
+	migration.up(app);
+	assert.deepStrictEqual(names(), ["anime_id"]);
+	assert.deepStrictEqual(app.saved, ["anime_series"]);
+
+	migration.down(app);
+	assert.deepStrictEqual(names(), ["anime_id", "jikan_data", "jikan_data_fetched_at", "fetched_at"]);
+	assert.strictEqual(fields().getByName("jikan_data").type, "json");
+	assert.strictEqual(fields().getByName("jikan_data_fetched_at").type, "date");
+	assert.strictEqual(fields().getByName("fetched_at").type, "date");
+	for (const name of ["jikan_data", "jikan_data_fetched_at", "fetched_at"]) {
+		assert.notStrictEqual(fields().getByName(name).required, true, name);
+	}
+});
+
 test("collection constructor rejects field instances", () => {
 	const context = createMigrationContext();
 	assert.throws(

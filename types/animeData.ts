@@ -138,7 +138,6 @@ export interface AnimeSeriesRecord {
 	details_fetched_at?: string;
 	characters?: string[];
 	character_meta?: AnimeSeriesCharacterMetaById;
-	fetched_at: string;
 	expand?: {
 		characters?: AnimeCharacterRecord[];
 	};
@@ -194,23 +193,6 @@ export interface AnimeCharacterFull extends AnimeCharacter {
 	voices: AnimeVoiceActor[];
 }
 
-export interface AnimeCharacterRelatedMedia {
-	mal_id: number;
-	url: string;
-	images: {
-		jpg: {
-			image_url: string;
-			small_image_url: string;
-			large_image_url: string;
-		};
-		webp: {
-			image_url: string;
-			small_image_url: string;
-			large_image_url: string;
-		};
-	};
-	title: string;
-}
 
 export interface AnimeVoiceActor {
 	person: {
