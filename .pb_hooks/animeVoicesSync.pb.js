@@ -77,6 +77,7 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 			continue
 		}
 
+		let saveFailed = false
 		for (const entry of page.characters) {
 			const character = findCharacter(entry.mal_id)
 			if (!character) continue
@@ -91,7 +92,12 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 				deps.app.save(character)
 			} catch (err) {
 				deps.log.error(`[AnimeVoicesSync] Failed to save character ${entry.mal_id} of anime ${animeId}: ${err}`)
+				saveFailed = true
 			}
+		}
+		if (saveFailed) {
+			failShow(record, animeId, `could not save character voices (anime ${animeId})`, false)
+			continue
 		}
 
 		record.set("dubbed", page.dubbed)

@@ -35,10 +35,7 @@ function castMeta() {
 }
 
 function seriesRow(extra) {
-	return Object.assign(
-		{ anime_id: 61987, cast_fetched_at: ago(3600000), character_meta: castMeta() },
-		extra || {},
-	);
+	return Object.assign({ anime_id: 61987, cast_fetched_at: ago(3600000), character_meta: castMeta() }, extra || {});
 }
 
 function run({ series, characters, http, env }) {
@@ -103,7 +100,10 @@ test("a captcha page changes nothing and alerts at once", () => {
 	assert.strictEqual(JSON.parse(series.getString("sync_state")).voices.failures, 1);
 	assert.strictEqual(gotifyCalls(hook).length, 1);
 	assert.ok(JSON.parse(gotifyCalls(hook)[0].body).title.includes("voices"));
-	assert.strictEqual(statusOf(app, "voices").get("last_error"), "MAL characters page layout may have changed (anime 61987)");
+	assert.strictEqual(
+		statusOf(app, "voices").get("last_error"),
+		"MAL characters page layout may have changed (anime 61987)",
+	);
 });
 
 test("a 403 alerts at once and stops the run", () => {
@@ -142,7 +142,10 @@ test("another failure backs off, alerts later and continues with the next show",
 	assert.strictEqual(malCalls(hook).length, 2);
 	assert.strictEqual(gotifyCalls(hook).length, 0);
 	const first = app.records("anime_series")[0];
-	assert.strictEqual(JSON.parse(first.getString("sync_state")).voices.last_error, "MAL characters page status 500 (anime 61987)");
+	assert.strictEqual(
+		JSON.parse(first.getString("sync_state")).voices.last_error,
+		"MAL characters page status 500 (anime 61987)",
+	);
 	assert.strictEqual(first.get("voices_fetched_at"), undefined);
 	assert.strictEqual(app.records("anime_series")[1].get("voices_fetched_at"), NOW.toISOString());
 	assert.deepStrictEqual(hook.sleeps, [1000]);
@@ -158,7 +161,13 @@ test("skips characters MAL lists but the cast does not have", () => {
 });
 
 test("merges voice actors from two shows for a shared character", () => {
-	const other = { mal_id: 999, name: "Someone", language: "English", url: "https://myanimelist.net/people/999/x", image_url: "i" };
+	const other = {
+		mal_id: 999,
+		name: "Someone",
+		language: "English",
+		url: "https://myanimelist.net/people/999/x",
+		image_url: "i",
+	};
 	const { app } = run({
 		series: [seriesRow()],
 		characters: castRecords({ 156096: { voices_by_anime: { 5: [other] } } }),
@@ -169,6 +178,30 @@ test("merges voice actors from two shows for a shared character", () => {
 	const voices = record.get("data").voices;
 	assert.ok(voices.some((v) => v.person.mal_id === 999 && v.language === "English"));
 	assert.strictEqual(voices[0].language, "Japanese");
+});
+
+test("a failing character save marks the show failed without success", () => {
+	const app = createFakeApp({
+		collections: { anime_series: [seriesRow()], anime_characters: castRecords(), sync_status: [] },
+	});
+	const save = app.save;
+	app.save = (record) => {
+		if (record.collectionName === "anime_characters" && record.get("character_id") === 156096) throw new Error("disk full");
+		save(record);
+	};
+	const hook = loadHook(HOOK, {
+		app,
+		http: (opts) => (opts.url.includes("gotify") ? respond(200, {}) : respond(200, page)),
+		env: ENV,
+		now: NOW,
+	});
+	hook.runCron(CRON);
+	const series = app.records("anime_series")[0];
+	assert.strictEqual(JSON.parse(series.getString("sync_state")).voices.failures, 1);
+	assert.strictEqual(series.get("voices_fetched_at"), undefined);
+	assert.strictEqual(series.get("dubbed"), undefined);
+	assert.strictEqual(statusOf(app, "voices").get("last_success_at"), undefined);
+	assert.strictEqual(statusOf(app, "voices").get("last_error"), "could not save character voices (anime 61987)");
 });
 
 test("shows without a cast are not candidates", () => {
