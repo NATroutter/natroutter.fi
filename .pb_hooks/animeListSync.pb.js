@@ -1,14 +1,18 @@
 // Syncs the MAL anime list into anime_series: title, data, list_status and list_status_synced_at per show.
 // Details, cast and voices are filled by other hooks. New records only get dubbed: false on top.
+// A run that fetched the list writes one summary log line, the changed and new shows are in its fields.
 cronAdd("Sync Anime List", "* * * * *", () => {
 	const { MAL_API_BASE, MAL_USERNAME } = require(`${__hooks}/lib/config.js`)
 	const { requestJson } = require(`${__hooks}/lib/request.js`)
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
-	const { readDate } = require(`${__hooks}/lib/records.js`)
+	const { readDate, readJson } = require(`${__hooks}/lib/records.js`)
+	const { countingHttp, logLine, summaryFields } = require(`${__hooks}/lib/runLog.js`)
 
+	const startedAt = Date.now()
+	const counted = countingHttp($http)
 	const deps = {
 		app: $app,
-		http: $http,
+		http: counted.http,
 		env: (name) => $os.getenv(name),
 		log: $app.logger(),
 		newRecord: (collectionName) => new Record($app.findCollectionByNameOrId(collectionName)),
@@ -35,7 +39,9 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 
 	const clientId = $os.getenv("MAL_CLIENT_ID")
 	if (!clientId) {
-		deps.log.error("[AnimeListSync] MAL list sync skipped because MAL_CLIENT_ID is not set")
+		logLine(deps.log, "error", "[AnimeListSync] MAL list sync skipped because MAL_CLIENT_ID is not set", {
+			error: "MAL_CLIENT_ID is not set",
+		})
 		alerts.failure("list", "MAL_CLIENT_ID is not set")
 		return
 	}
@@ -47,12 +53,15 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 		const res = requestJson(deps, nextUrl, { headers: { "X-MAL-CLIENT-ID": clientId }, timeout: LIST_REQUEST_TIMEOUT_SECONDS })
 		if (!res.ok) {
 			const message = res.status === 0 ? "MAL list request failed: " + res.error : "MAL list status " + res.status
-			deps.log.error("[AnimeListSync] " + message)
+			logLine(deps.log, "error", "[AnimeListSync] " + message, { status: res.status, error: message })
 			alerts.failure("list", message)
 			return
 		}
 		if (!res.json || !Array.isArray(res.json.data)) {
-			deps.log.error("[AnimeListSync] MAL anime list response was malformed")
+			logLine(deps.log, "error", "[AnimeListSync] MAL anime list response was malformed", {
+				status: res.status,
+				error: "MAL list response was malformed",
+			})
 			alerts.failure("list", "MAL list response was malformed")
 			return
 		}
@@ -61,13 +70,31 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 	}
 
 	if (entries.length === 0) {
-		deps.log.error("[AnimeListSync] MAL anime list was empty")
+		logLine(deps.log, "error", "[AnimeListSync] MAL anime list was empty", { status: 200, error: "MAL list was empty" })
 		alerts.failure("list", "MAL list was empty")
 		return
 	}
 
+	// Old and new value of every list field that differs, a field that was missing counts as null
+	const diffFields = (before, after) => {
+		const changes = {}
+		const names = Object.keys(before)
+		for (const name of Object.keys(after)) {
+			if (names.indexOf(name) === -1) names.push(name)
+		}
+		for (const name of names) {
+			const oldValue = before[name] === undefined ? null : before[name]
+			const newValue = after[name] === undefined ? null : after[name]
+			if (JSON.stringify(oldValue) !== JSON.stringify(newValue)) changes[name] = [oldValue, newValue]
+		}
+		return changes
+	}
+
 	const syncedAt = now.toISOString()
+	const shows = []
 	let saveFailures = 0
+	let changed = 0
+	let added = 0
 	for (const entry of entries) {
 		if (!entry.node || !entry.node.id) continue
 
@@ -81,10 +108,15 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 			isNew = true
 		}
 
+		const title = entry.node.title || ""
+		const listStatus = entry.list_status || {}
+		const changes = diffFields(isNew ? {} : readJson(record, "list_status", {}) || {}, listStatus)
+		if (!isNew && record.getString("title") !== title) changes.title = [record.getString("title"), title]
+
 		record.set("anime_id", animeId)
-		record.set("title", entry.node.title || "")
+		record.set("title", title)
 		record.set("data", entry.node)
-		record.set("list_status", entry.list_status || {})
+		record.set("list_status", listStatus)
 		record.set("list_status_synced_at", syncedAt)
 		if (isNew) record.set("dubbed", false)
 
@@ -92,10 +124,32 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 			$app.save(record)
 		} catch (err) {
 			saveFailures++
-			deps.log.error(`[AnimeListSync] Failed to save anime ${animeId}: ${err}`)
+			logLine(deps.log, "error", `[AnimeListSync] Failed to save anime ${animeId}: ${err}`, {
+				anime_id: animeId,
+				title: title,
+				status: 0,
+				error: String(err),
+			})
+			shows.push({ anime_id: animeId, title: title, result: "failed", error: String(err), status: 0 })
+			continue
+		}
+
+		if (isNew) {
+			added++
+			shows.push({ anime_id: animeId, title: title, result: "updated", added: true, changes: changes })
+		} else if (Object.keys(changes).length > 0) {
+			changed++
+			shows.push({ anime_id: animeId, title: title, result: "updated", changes: changes })
 		}
 	}
 
 	if (saveFailures > 0) alerts.failure("list", saveFailures + " shows could not be saved")
 	else alerts.success("list")
+
+	logLine(
+		deps.log,
+		"info",
+		`[AnimeListSync] ${entries.length} list entries, ${changed} changed, ${added} new`,
+		summaryFields(counted.stats, Date.now() - startedAt, changed + added, saveFailures, { total: entries.length, changed: changed, added: added }, shows),
+	)
 })

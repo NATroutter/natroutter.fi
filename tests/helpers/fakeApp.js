@@ -103,9 +103,21 @@ function createFakeApp({ collections } = {}) {
 			if (!rows.includes(record)) rows.push(record);
 		},
 		logger() {
-			const push = (level) => (message) => {
-				logs.push([level, message]);
-			};
+			// Extra fields are key and value pairs like in slog. An odd count would become !BADKEY in PocketBase.
+			const push =
+				(level) =>
+				(message, ...pairs) => {
+					if (pairs.length % 2 !== 0) {
+						throw new Error("logger got an odd number of field arguments after: " + message);
+					}
+					const fields = {};
+					for (let i = 0; i < pairs.length; i += 2) {
+						const value = pairs[i + 1];
+						// A JSON copy keeps hook-realm objects comparable and drops anything PocketBase could not log
+						fields[pairs[i]] = value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+					}
+					logs.push([level, message, fields]);
+				};
 			return { debug: push("debug"), info: push("info"), warn: push("warn"), error: push("error") };
 		},
 		records(collection) {

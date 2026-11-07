@@ -18,8 +18,8 @@ function entry(id, title, status) {
 	return { node: { id, title }, list_status: { status: status || "watching", score: 8 } };
 }
 
-function run({ series, status, http, env }) {
-	const app = createFakeApp({ collections: { anime_series: series || [], sync_status: status || [] } });
+function run({ series, status, http, env, app: givenApp }) {
+	const app = givenApp || createFakeApp({ collections: { anime_series: series || [], sync_status: status || [] } });
 	const hook = loadHook(HOOK, {
 		app,
 		http: http || (() => respond(200, { data: [entry(61967, "Show A")] })),
@@ -155,4 +155,125 @@ test("a missing MAL client id is reported", () => {
 test("the client id never reaches a log line", () => {
 	const { app } = run({ http: () => respond(500, "oops") });
 	for (const [, message] of app.logs) assert.ok(!String(message).includes("client-id"));
+	assert.ok(!JSON.stringify(app.logs).includes("client-id"));
+	const ok = run({});
+	assert.ok(!JSON.stringify(ok.app.logs).includes("client-id"));
+});
+
+const infoLines = (app) => app.logs.filter(([level, message]) => level === "info" && message.startsWith("[AnimeListSync]"));
+
+function oldRow(id, title, status) {
+	return {
+		id: "rec_" + id,
+		anime_id: id,
+		title,
+		data: { id, title },
+		list_status: { status, score: 8 },
+		list_status_synced_at: ago(10 * MINUTE),
+	};
+}
+
+test("a run with a new show writes one summary line", () => {
+	const { app } = run({});
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	const [, message, fields] = lines[0];
+	assert.strictEqual(message, "[AnimeListSync] 1 list entries, 0 changed, 1 new");
+	assert.strictEqual(typeof fields.durationMs, "number");
+	delete fields.durationMs;
+	assert.deepStrictEqual(fields, {
+		requests: 1,
+		updated: 1,
+		failed: 0,
+		total: 1,
+		changed: 0,
+		added: 1,
+		shows: [
+			{
+				anime_id: 61967,
+				title: "Show A",
+				result: "updated",
+				added: true,
+				changes: { status: [null, "watching"], score: [null, 8] },
+			},
+		],
+	});
+});
+
+test("a changed show lists the old and new values of the fields that changed", () => {
+	const { app } = run({
+		series: [oldRow(61967, "Old title", "plan_to_watch")],
+		http: () => respond(200, { data: [entry(61967, "Show A", "completed")] }),
+	});
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	assert.strictEqual(lines[0][1], "[AnimeListSync] 1 list entries, 1 changed, 0 new");
+	assert.strictEqual(lines[0][2].changed, 1);
+	assert.strictEqual(lines[0][2].added, 0);
+	assert.strictEqual(lines[0][2].updated, 1);
+	assert.deepStrictEqual(lines[0][2].shows, [
+		{
+			anime_id: 61967,
+			title: "Show A",
+			result: "updated",
+			changes: { status: ["plan_to_watch", "completed"], title: ["Old title", "Show A"] },
+		},
+	]);
+});
+
+test("an unchanged list still writes a summary but names no shows", () => {
+	const { app } = run({
+		series: [oldRow(61967, "Show A", "watching")],
+		http: () => respond(200, { data: [entry(61967, "Show A", "watching")] }),
+	});
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	assert.strictEqual(lines[0][1], "[AnimeListSync] 1 list entries, 0 changed, 0 new");
+	assert.deepStrictEqual(lines[0][2].shows, []);
+});
+
+test("60 changed entries list 50 shows and count 10 as truncated", () => {
+	const ids = Array.from({ length: 60 }, (_, i) => i + 1);
+	const { app } = run({
+		series: ids.map((id) => oldRow(id, "Show " + id, "plan_to_watch")),
+		http: () => respond(200, { data: ids.map((id) => entry(id, "Show " + id, "completed")) }),
+	});
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	assert.strictEqual(lines[0][1], "[AnimeListSync] 60 list entries, 60 changed, 0 new");
+	assert.strictEqual(lines[0][2].shows.length, 50);
+	assert.strictEqual(lines[0][2].truncated, 10);
+});
+
+test("a save failure is listed as a failed show", () => {
+	const app = createFakeApp({ collections: { anime_series: [], sync_status: [] } });
+	app.save = (record) => {
+		if (record.collectionName === "anime_series") throw new Error("disk full");
+	};
+	run({ app });
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	assert.strictEqual(lines[0][2].failed, 1);
+	assert.strictEqual(lines[0][2].added, 0);
+	assert.deepStrictEqual(lines[0][2].shows, [
+		{ anime_id: 61967, title: "Show A", result: "failed", error: "Error: disk full", status: 0 },
+	]);
+	const errors = app.logs.filter(([level]) => level === "error");
+	assert.strictEqual(errors[0][2].anime_id, 61967);
+	assert.strictEqual(errors[0][2].title, "Show A");
+	assert.match(errors[0][2].error, /disk full/);
+});
+
+test("a list inside the skip window writes no info line", () => {
+	const { app } = run({ series: [{ anime_id: 1, list_status_synced_at: ago(2 * MINUTE) }] });
+	assert.deepStrictEqual(infoLines(app), []);
+});
+
+test("a failed list request logs the status and error as fields and no summary", () => {
+	const { app } = run({ http: () => respond(500, "oops") });
+	assert.deepStrictEqual(infoLines(app), []);
+	const errors = app.logs.filter(([level]) => level === "error");
+	assert.strictEqual(errors.length, 1);
+	assert.strictEqual(errors[0][2].status, 500);
+	assert.strictEqual(errors[0][2].error, "MAL list status 500");
 });

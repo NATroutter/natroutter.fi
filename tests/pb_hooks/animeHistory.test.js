@@ -83,7 +83,7 @@ test("does not save when data matches the latest snapshot", () => {
 	assert.strictEqual(first.app.records("anime_history").length, 1);
 	const second = run({ app: first.app });
 	assert.strictEqual(second.app.records("anime_history").length, 1);
-	assert.ok(second.app.logs.some(([, message]) => /up to date/.test(message)));
+	assert.ok(second.app.logs.some(([, message]) => /no new entries/.test(message)));
 });
 
 test("logs and returns when the request throws", () => {
@@ -129,6 +129,83 @@ test("reports history failures", () => {
 test("sends the browser user agent", () => {
 	const { hook } = run();
 	assert.match(hook.httpCalls[0].headers["user-agent"], /Chrome\/130/);
+});
+
+const infoLines = (app) => app.logs.filter(([level, message]) => level === "info" && message.startsWith("[AnimeHistory]"));
+
+const rssItem = (id, title, episode, pubDate) =>
+	`<item><title>${title}</title><link>https://myanimelist.net/anime/${id}/x</link><guid>x</guid>` +
+	`<description><![CDATA[Watching - ${episode} of 12 episodes]]></description><pubDate>${pubDate}</pubDate></item>`;
+
+test("a first run writes one summary line with the new entries", () => {
+	const { app } = run();
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	const [, message, fields] = lines[0];
+	assert.strictEqual(message, "[AnimeHistory] saved 50 new entries");
+	assert.strictEqual(typeof fields.durationMs, "number");
+	assert.strictEqual(fields.requests, 1);
+	assert.strictEqual(fields.updated, 50);
+	assert.strictEqual(fields.failed, 0);
+	assert.strictEqual(fields.entries.length, 50);
+	assert.deepStrictEqual(fields.entries[0], {
+		anime_id: 61987,
+		title: "Kusuriya no Hitorigoto 3rd Season",
+		episode: 4,
+		date: "2026-11-06T17:36:26+00:00",
+	});
+	assert.ok(!("truncated" in fields));
+});
+
+test("an unchanged feed writes one line saying there are no new entries", () => {
+	const first = run();
+	first.app.logs.length = 0;
+	const second = run({ app: first.app });
+	const lines = infoLines(second.app);
+	assert.strictEqual(lines.length, 1);
+	assert.strictEqual(lines[0][1], "[AnimeHistory] no new entries");
+	assert.deepStrictEqual(lines[0][2].entries, []);
+	assert.strictEqual(lines[0][2].updated, 0);
+	assert.strictEqual(lines[0][2].requests, 1);
+});
+
+test("only entries missing from the latest snapshot count as new", () => {
+	const older = rssItem(1, "One", 3, "Sat, 07 Nov 2026 01:00:00 +0000");
+	const newer = rssItem(2, "Two", 1, "Sat, 07 Nov 2026 02:00:00 +0000");
+	const first = run({ http: () => respond(200, rssWith(older)) });
+	first.app.logs.length = 0;
+	const second = run({ app: first.app, http: () => respond(200, rssWith(newer + older)) });
+	const lines = infoLines(second.app);
+	assert.strictEqual(lines.length, 1);
+	assert.strictEqual(lines[0][1], "[AnimeHistory] saved 1 new entries");
+	assert.deepStrictEqual(lines[0][2].entries, [
+		{ anime_id: 2, title: "Two", episode: 1, date: "2026-11-07T02:00:00+00:00" },
+	]);
+});
+
+test("a failed feed logs the status and error as fields and no summary", () => {
+	const { app } = run({ http: () => respond(503, "") });
+	assert.deepStrictEqual(infoLines(app), []);
+	const errors = app.logs.filter(([level]) => level === "error");
+	assert.strictEqual(errors.length, 1);
+	assert.strictEqual(errors[0][2].status, 503);
+	assert.match(errors[0][2].error, /503/);
+	const thrown = run({
+		http: () => {
+			throw new Error("dial tcp timeout");
+		},
+	});
+	assert.deepStrictEqual(infoLines(thrown.app), []);
+	const thrownError = thrown.app.logs.find(([level]) => level === "error");
+	assert.strictEqual(thrownError[2].status, 0);
+	assert.match(thrownError[2].error, /dial tcp timeout/);
+});
+
+test("an empty feed warns with fields and writes no summary", () => {
+	const { app } = run({ http: () => respond(200, "<html><body>Too many requests</body></html>") });
+	assert.deepStrictEqual(infoLines(app), []);
+	const warning = app.logs.find(([level]) => level === "warn");
+	assert.strictEqual(warning[2].status, 200);
 });
 
 test("does not save an empty snapshot when RSS has no items", () => {

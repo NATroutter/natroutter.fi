@@ -1,5 +1,6 @@
 // Fills anime_series.details (trailer plus anime and manga relations) for a few due shows per run.
 // Anime relations and the trailer come from MAL, manga relation ids from AniList, manga names and images from MAL.
+// A run that did work writes one summary log line, the per show details are in its fields.
 cronAdd("Sync Anime Details", "* * * * *", () => {
 	const { REQUEST_GAP_MS } = require(`${__hooks}/lib/config.js`)
 	const { fetchAnimeDetails, fetchManga } = require(`${__hooks}/lib/malApi.js`)
@@ -8,10 +9,13 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
 	const { loadAllSeries, pickDue, markKindFailed, markKindOk } = require(`${__hooks}/lib/schedule.js`)
 	const { readJson } = require(`${__hooks}/lib/records.js`)
+	const { countingHttp, logLine, summaryFields, countMissing } = require(`${__hooks}/lib/runLog.js`)
 
+	const startedAt = Date.now()
+	const counted = countingHttp($http)
 	const deps = {
 		app: $app,
-		http: $http,
+		http: counted.http,
 		env: (name) => $os.getenv(name),
 		log: $app.logger(),
 		newRecord: (collectionName) => new Record($app.findCollectionByNameOrId(collectionName)),
@@ -21,16 +25,43 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 
 	const SHOWS_PER_RUN = 3
 
+	// Counts for the run summary: relations by type and how many manga came with a cover
+	const describeShow = (animeId, title, details, anilistOk) => {
+		let animeRelations = 0
+		let mangaRelations = 0
+		let mangaCovers = 0
+		for (const relation of details.relations) {
+			if (relation.type === "anime") animeRelations++
+			if (relation.type === "manga") {
+				mangaRelations++
+				if (relation.image_url) mangaCovers++
+			}
+		}
+		return {
+			anime_id: animeId,
+			title: title,
+			result: "updated",
+			trailer: !!details.trailer_youtube_id,
+			anime_relations: animeRelations,
+			manga_relations: mangaRelations,
+			manga_covers: mangaCovers,
+			anilist: anilistOk ? "ok" : "failed",
+		}
+	}
+
 	const now = new Date()
 	const alerts = createAlerts(deps, now)
 
 	if (!deps.env("MAL_CLIENT_ID")) {
-		deps.log.error("[AnimeDetailsSync] details sync skipped because MAL_CLIENT_ID is not set")
+		logLine(deps.log, "error", "[AnimeDetailsSync] details sync skipped because MAL_CLIENT_ID is not set", {
+			error: "MAL_CLIENT_ID is not set",
+		})
 		alerts.failure("details", "MAL_CLIENT_ID is not set")
 		return
 	}
 
-	const due = pickDue(loadAllSeries(deps), "details", "details_fetched_at", now, SHOWS_PER_RUN)
+	const allSeries = loadAllSeries(deps)
+	const due = pickDue(allSeries, "details", "details_fetched_at", now, SHOWS_PER_RUN)
 	if (due.length === 0) return
 
 	// REQUEST_GAP_MS between every two requests of the run, none before the first
@@ -42,9 +73,17 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 
 	let anilistOk = false
 	let anilistFailure = ""
+	const shows = []
+	let updated = 0
+	let failed = 0
 
 	for (const record of due) {
 		const animeId = record.get("anime_id")
+		const title = record.getString("title")
+		const failShow = (error, status) => {
+			failed++
+			shows.push({ anime_id: animeId, title: title, result: "failed", error: error, status: status })
+		}
 
 		gap()
 		const mal = fetchAnimeDetails(deps, animeId)
@@ -54,12 +93,23 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 					? `MAL details request failed: ${mal.error} (anime ${animeId})`
 					: `MAL details status ${mal.status} (anime ${animeId})`
 				: `MAL details were empty (anime ${animeId})`
-			deps.log.error("[AnimeDetailsSync] " + message)
+			logLine(deps.log, "error", "[AnimeDetailsSync] " + message, {
+				anime_id: animeId,
+				title: title,
+				status: mal.status,
+				error: message,
+			})
+			failShow(message, mal.status)
 			markKindFailed(record, "details", message, now)
 			try {
 				$app.save(record)
 			} catch (err) {
-				deps.log.error(`[AnimeDetailsSync] Failed to save anime ${animeId}: ${err}`)
+				logLine(deps.log, "error", `[AnimeDetailsSync] Failed to save anime ${animeId}: ${err}`, {
+					anime_id: animeId,
+					title: title,
+					status: 0,
+					error: String(err),
+				})
 			}
 			alerts.failure("details", message)
 			continue
@@ -75,15 +125,29 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 			for (const entry of mangaRelations) {
 				gap()
 				const manga = fetchManga(deps, entry.mal_id)
-				if (manga.ok && manga.manga) mangaById[entry.mal_id] = manga.manga
-				else deps.log.warn(`[AnimeDetailsSync] MAL manga ${entry.mal_id} skipped (status ${manga.status})`)
+				if (manga.ok && manga.manga) {
+					mangaById[entry.mal_id] = manga.manga
+				} else {
+					logLine(deps.log, "warn", `[AnimeDetailsSync] MAL manga ${entry.mal_id} skipped (status ${manga.status})`, {
+						anime_id: animeId,
+						title: title,
+						manga_id: entry.mal_id,
+						status: manga.status,
+						error: manga.error,
+					})
+				}
 			}
 		} else {
 			anilistFailure =
 				relations.status === 0
 					? `AniList request failed: ${relations.error} (anime ${animeId})`
 					: `AniList relations status ${relations.status} (anime ${animeId})`
-			deps.log.error("[AnimeDetailsSync] " + anilistFailure)
+			logLine(deps.log, "error", "[AnimeDetailsSync] " + anilistFailure, {
+				anime_id: animeId,
+				title: title,
+				status: relations.status,
+				error: anilistFailure,
+			})
 		}
 
 		const details = buildDetails({
@@ -98,13 +162,29 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 		try {
 			$app.save(record)
 		} catch (err) {
-			deps.log.error(`[AnimeDetailsSync] Failed to save anime ${animeId}: ${err}`)
+			logLine(deps.log, "error", `[AnimeDetailsSync] Failed to save anime ${animeId}: ${err}`, {
+				anime_id: animeId,
+				title: title,
+				status: 0,
+				error: String(err),
+			})
+			failShow(`could not save anime ${animeId}`, 0)
 			alerts.failure("details", `could not save anime ${animeId}`)
 			continue
 		}
+		updated++
+		shows.push(describeShow(animeId, title, details, relations.ok))
 		alerts.success("details")
 	}
 
 	if (anilistFailure) alerts.failure("manga_relations", anilistFailure)
 	else if (anilistOk) alerts.success("manga_relations")
+
+	const remaining = countMissing(allSeries, "details_fetched_at")
+	logLine(
+		deps.log,
+		"info",
+		`[AnimeDetailsSync] updated ${updated} shows, ${failed} failed, ${remaining} still missing details`,
+		summaryFields(counted.stats, Date.now() - startedAt, updated, failed, { remaining: remaining }, shows),
+	)
 })

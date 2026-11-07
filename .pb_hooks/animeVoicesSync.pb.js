@@ -1,6 +1,7 @@
 // Fills voice actors and the dub flag of a few due shows per run from the MAL characters page.
 // That page is the only source listing voice actors for every character. Importers: none, it is a cron hook.
 // Only shows whose cast is already saved are handled, because voices attach to the local anime_characters records.
+// A run that did work writes one summary log line, the per show details are in its fields.
 cronAdd("Sync Anime Voices", "* * * * *", () => {
 	const { MAL_WEB_BASE, REQUEST_GAP_MS } = require(`${__hooks}/lib/config.js`)
 	const { requestText } = require(`${__hooks}/lib/request.js`)
@@ -9,10 +10,13 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
 	const { loadAllSeries, pickDue, markKindFailed, markKindOk } = require(`${__hooks}/lib/schedule.js`)
 	const { readJson, readDate } = require(`${__hooks}/lib/records.js`)
+	const { countingHttp, logLine, summaryFields, countMissing } = require(`${__hooks}/lib/runLog.js`)
 
+	const startedAt = Date.now()
+	const counted = countingHttp($http)
 	const deps = {
 		app: $app,
-		http: $http,
+		http: counted.http,
 		env: (name) => $os.getenv(name),
 		log: $app.logger(),
 		newRecord: (collectionName) => new Record($app.findCollectionByNameOrId(collectionName)),
@@ -25,17 +29,36 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 	const now = new Date()
 	const alerts = createAlerts(deps, now)
 
-	const candidates = loadAllSeries(deps).filter((record) => readDate(record, "cast_fetched_at") !== null)
+	const allSeries = loadAllSeries(deps)
+	const candidates = allSeries.filter((record) => readDate(record, "cast_fetched_at") !== null)
 	const due = pickDue(candidates, "voices", "voices_fetched_at", now, SHOWS_PER_RUN)
 	if (due.length === 0) return
 
-	function failShow(record, animeId, message, immediate) {
-		deps.log.error("[AnimeVoicesSync] " + message)
+	const shows = []
+	const dubbedIds = []
+	let updated = 0
+	let failed = 0
+
+	function failShow(record, animeId, message, immediate, status) {
+		const title = record.getString("title")
+		logLine(deps.log, "error", "[AnimeVoicesSync] " + message, {
+			anime_id: animeId,
+			title: title,
+			status: status,
+			error: message,
+		})
+		failed++
+		shows.push({ anime_id: animeId, title: title, result: "failed", error: message, status: status })
 		markKindFailed(record, "voices", message, now)
 		try {
 			deps.app.save(record)
 		} catch (err) {
-			deps.log.error(`[AnimeVoicesSync] Failed to save anime ${animeId}: ${err}`)
+			logLine(deps.log, "error", `[AnimeVoicesSync] Failed to save anime ${animeId}: ${err}`, {
+				anime_id: animeId,
+				title: title,
+				status: 0,
+				error: String(err),
+			})
 		}
 		if (immediate) alerts.failure("voices", message, { immediate: true })
 		else alerts.failure("voices", message)
@@ -49,31 +72,55 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 		}
 	}
 
+	// Counts for the run summary: characters with voices, distinct voice actors and the languages they speak
+	function describePage(animeId, title, page) {
+		let withVoices = 0
+		const actorIds = {}
+		const languageSet = {}
+		for (const character of page.characters) {
+			if (character.voice_actors.length > 0) withVoices++
+			for (const actor of character.voice_actors) {
+				actorIds[String(actor.mal_id)] = true
+				languageSet[actor.language] = true
+			}
+		}
+		return {
+			anime_id: animeId,
+			title: title,
+			result: "updated",
+			characters_with_voices: withVoices,
+			voice_actors: Object.keys(actorIds).length,
+			languages: Object.keys(languageSet).sort(),
+			dubbed: page.dubbed,
+		}
+	}
+
 	let first = true
 	for (const record of due) {
 		const animeId = record.get("anime_id")
+		const title = record.getString("title")
 		if (!first) deps.sleep(REQUEST_GAP_MS)
 		first = false
 
 		const result = requestText(deps, `${MAL_WEB_BASE}/anime/${animeId}/x/characters`)
 		if (!result.ok) {
 			if (result.status === 403 || result.status === 429) {
-				failShow(record, animeId, `MAL characters page status ${result.status} (anime ${animeId})`, true)
+				failShow(record, animeId, `MAL characters page status ${result.status} (anime ${animeId})`, true, result.status)
 				// MAL may be blocking or rate limiting us, so leave the other shows for later
-				return
+				break
 			}
 			const message =
 				result.status === 0
 					? `MAL characters page request failed: ${result.error} (anime ${animeId})`
 					: `MAL characters page status ${result.status} (anime ${animeId})`
-			failShow(record, animeId, message, false)
+			failShow(record, animeId, message, false, result.status)
 			continue
 		}
 
 		const page = parseCharactersPage(result.text)
 		const meta = readJson(record, "character_meta", {})
 		if (page.characters.length === 0 && meta && Object.keys(meta).length > 0) {
-			failShow(record, animeId, `MAL characters page layout may have changed (anime ${animeId})`, true)
+			failShow(record, animeId, `MAL characters page layout may have changed (anime ${animeId})`, true, result.status)
 			continue
 		}
 
@@ -91,12 +138,18 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 				character.set("data", data)
 				deps.app.save(character)
 			} catch (err) {
-				deps.log.error(`[AnimeVoicesSync] Failed to save character ${entry.mal_id} of anime ${animeId}: ${err}`)
+				logLine(deps.log, "error", `[AnimeVoicesSync] Failed to save character ${entry.mal_id} of anime ${animeId}: ${err}`, {
+					anime_id: animeId,
+					title: title,
+					character_id: entry.mal_id,
+					status: 0,
+					error: String(err),
+				})
 				saveFailed = true
 			}
 		}
 		if (saveFailed) {
-			failShow(record, animeId, `could not save character voices (anime ${animeId})`, false)
+			failShow(record, animeId, `could not save character voices (anime ${animeId})`, false, 0)
 			continue
 		}
 
@@ -106,10 +159,28 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 		try {
 			deps.app.save(record)
 		} catch (err) {
-			deps.log.error(`[AnimeVoicesSync] Failed to save anime ${animeId}: ${err}`)
+			logLine(deps.log, "error", `[AnimeVoicesSync] Failed to save anime ${animeId}: ${err}`, {
+				anime_id: animeId,
+				title: title,
+				status: 0,
+				error: String(err),
+			})
+			failed++
+			shows.push({ anime_id: animeId, title: title, result: "failed", error: `could not save anime ${animeId}`, status: 0 })
 			alerts.failure("voices", `could not save anime ${animeId}`)
 			continue
 		}
+		updated++
+		shows.push(describePage(animeId, title, page))
+		if (page.dubbed) dubbedIds.push(animeId)
 		alerts.success("voices")
 	}
+
+	const remaining = countMissing(allSeries, "voices_fetched_at")
+	logLine(
+		deps.log,
+		"info",
+		`[AnimeVoicesSync] updated ${updated} shows, ${failed} failed, ${remaining} still missing voices`,
+		summaryFields(counted.stats, Date.now() - startedAt, updated, failed, { remaining: remaining, dubbed: dubbedIds }, shows),
+	)
 })

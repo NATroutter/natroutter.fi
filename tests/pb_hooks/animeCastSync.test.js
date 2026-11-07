@@ -157,3 +157,110 @@ test("shows that are not due cause no requests", () => {
 	const { hook } = run({ series: [{ anime_id: 1, cast_fetched_at: ago(60000) }] });
 	assert.strictEqual(hook.httpCalls.length, 0);
 });
+
+const infoLines = (app) =>
+	app.logs.filter(([level, message]) => level === "info" && message.startsWith("[AnimeCastSync]"));
+const errorLines = (app) =>
+	app.logs.filter(([level, message]) => level === "error" && message.startsWith("[AnimeCastSync]"));
+const mainCount = castFixture.data.filter((entry) => entry.role === "Main").length;
+
+test("a run with work writes one summary line with a field by field show entry", () => {
+	const { app } = run({
+		series: [{ anime_id: 61987, title: "Show" }],
+		characters: [{ id: "old1", character_id: 155904, data: { mal_id: 155904, name: "Old" } }],
+	});
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	const [, message, fields] = lines[0];
+	assert.strictEqual(message, "[AnimeCastSync] updated 1 shows, 0 failed, 0 still missing cast");
+	assert.strictEqual(typeof fields.durationMs, "number");
+	assert.strictEqual(fields.requests, 1);
+	assert.strictEqual(fields.updated, 1);
+	assert.strictEqual(fields.failed, 0);
+	assert.strictEqual(fields.remaining, 0);
+	assert.ok(mainCount > 0);
+	assert.deepStrictEqual(fields.shows, [
+		{
+			anime_id: 61987,
+			title: "Show",
+			result: "updated",
+			characters: 32,
+			new_characters: 31,
+			main_characters: mainCount,
+		},
+	]);
+});
+
+test("a failed show is listed with its status and error and the error line has the same fields", () => {
+	const { app } = run({ series: [{ anime_id: 61987, title: "Show" }], http: () => respond(500, "oops") });
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	assert.strictEqual(lines[0][1], "[AnimeCastSync] updated 0 shows, 1 failed, 1 still missing cast");
+	assert.strictEqual(lines[0][2].requests, 1);
+	assert.deepStrictEqual(lines[0][2].shows, [
+		{
+			anime_id: 61987,
+			title: "Show",
+			result: "failed",
+			error: "MAL cast status 500 (anime 61987)",
+			status: 500,
+		},
+	]);
+	const errors = errorLines(app);
+	assert.strictEqual(errors.length, 1);
+	assert.strictEqual(errors[0][2].anime_id, 61987);
+	assert.strictEqual(errors[0][2].title, "Show");
+	assert.strictEqual(errors[0][2].status, 500);
+	assert.strictEqual(errors[0][2].error, "MAL cast status 500 (anime 61987)");
+});
+
+test("a character save failure is a failed show and its error line names the character", () => {
+	const app = createFakeApp({
+		collections: { anime_series: [{ anime_id: 61987, title: "Show" }], anime_characters: [], sync_status: [] },
+	});
+	const save = app.save;
+	app.save = (record) => {
+		if (record.collectionName === "anime_characters" && record.get("character_id") === 155904)
+			throw new Error("disk full");
+		save(record);
+	};
+	run({ app });
+	const show = infoLines(app)[0][2].shows[0];
+	assert.strictEqual(show.result, "failed");
+	assert.strictEqual(show.status, 0);
+	assert.strictEqual(show.error, "could not save the cast of anime 61987");
+	const characterError = errorLines(app).find(([, , fields]) => fields.character_id === 155904);
+	assert.ok(characterError);
+	assert.strictEqual(characterError[2].anime_id, 61987);
+	assert.strictEqual(characterError[2].title, "Show");
+	assert.match(characterError[2].error, /disk full/);
+});
+
+test("remaining counts the shows that still have no cast after the run", () => {
+	const { app } = run({
+		series: [1, 2, 3, 4, 5].map((id) => ({ anime_id: id })),
+		http: () => respond(200, { data: [], paging: {} }),
+	});
+	const [, message, fields] = infoLines(app)[0];
+	assert.strictEqual(message, "[AnimeCastSync] updated 3 shows, 0 failed, 2 still missing cast");
+	assert.strictEqual(fields.remaining, 2);
+	assert.strictEqual(fields.requests, 3);
+});
+
+test("an idle run writes no info line", () => {
+	const idle = run({ series: [{ anime_id: 1, cast_fetched_at: ago(60000) }] });
+	assert.deepStrictEqual(infoLines(idle.app), []);
+	const noClientId = run({ series: [{ anime_id: 1 }], env: {} });
+	assert.deepStrictEqual(infoLines(noClientId.app), []);
+	assert.strictEqual(errorLines(noClientId.app)[0][2].error, "MAL_CLIENT_ID is not set");
+});
+
+test("the MAL client id never reaches a log line or field", () => {
+	const { app } = run({
+		series: [{ anime_id: 61987, title: "Show" }],
+		env: { MAL_CLIENT_ID: "mal-client-secret" },
+		http: () => respond(500, "oops"),
+	});
+	assert.ok(app.logs.length > 0);
+	assert.ok(!JSON.stringify(app.logs).includes("mal-client-secret"));
+});

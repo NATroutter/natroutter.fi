@@ -3,16 +3,20 @@
 // The feed only holds the latest 50 episode updates, so the job runs every 6 hours to avoid gaps on binge days.
 // The saved data keeps the { data: [{ entry, increment, date }] } shape, because lib/database.ts (getHistory) reads that shape
 // and merges all snapshots by MAL id + episode number.
+// Every run that got the feed writes one summary log line that lists the entries new since the latest snapshot.
 cronAdd("Update Anime History", "0 */6 * * *", () => {
 	const RSS_URL = "https://myanimelist.net/rss.php?type=rwe&u=NATroutter"
 	const MONTHS = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 }
 	const { requestText } = require(`${__hooks}/lib/request.js`)
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
 	const { readJson } = require(`${__hooks}/lib/records.js`)
+	const { countingHttp, logLine, summaryFields } = require(`${__hooks}/lib/runLog.js`)
 
+	const startedAt = Date.now()
+	const counted = countingHttp($http)
 	const deps = {
 		app: $app,
-		http: $http,
+		http: counted.http,
 		env: (name) => $os.getenv(name),
 		log: $app.logger(),
 		newRecord: (collectionName) => new Record($app.findCollectionByNameOrId(collectionName)),
@@ -22,15 +26,19 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 	const log = deps.log
 	const alerts = createAlerts(deps, new Date())
 
-	log.info("[AnimeHistory] Checking for new anime history data...")
-
 	const res = requestText(deps, RSS_URL, { timeout: 30 })
 	if (!res.ok) {
 		if (res.status === 0) {
-			log.error("[AnimeHistory] RSS request failed - keeping cached data: " + res.error)
+			logLine(log, "error", "[AnimeHistory] RSS request failed - keeping cached data: " + res.error, {
+				status: 0,
+				error: res.error,
+			})
 			alerts.failure("history", "MAL RSS request failed: " + res.error)
 		} else {
-			log.error("[AnimeHistory] RSS request failed with status code: " + res.status + " - keeping cached data")
+			logLine(log, "error", "[AnimeHistory] RSS request failed with status code: " + res.status + " - keeping cached data", {
+				status: res.status,
+				error: "MAL RSS status " + res.status,
+			})
 			alerts.failure("history", "MAL RSS status " + res.status)
 		}
 		return
@@ -97,17 +105,42 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 	}
 
 	if (unreadable > 0) {
-		log.warn("[AnimeHistory] Skipped " + unreadable + " RSS item(s) with an unknown format")
+		logLine(log, "warn", "[AnimeHistory] Skipped " + unreadable + " RSS item(s) with an unknown format", {
+			status: res.status,
+			skipped: unreadable,
+		})
 	}
 
 	// MAL sometimes answers with an error page instead of the feed, don't save an empty snapshot from that
 	if (entries.length === 0) {
-		log.warn("[AnimeHistory] RSS feed has no watched episodes - keeping cached data")
+		logLine(log, "warn", "[AnimeHistory] RSS feed has no watched episodes - keeping cached data", {
+			status: res.status,
+			error: "MAL RSS feed has no watched episodes",
+		})
 		alerts.failure("history", "MAL RSS feed has no watched episodes")
 		return
 	}
 
 	const apiData = { data: entries }
+
+	// Entries of the feed that the given snapshot does not hold yet, in the shape the summary line shows
+	const newSince = (snapshot) => {
+		const known = {}
+		const stored = snapshot && Array.isArray(snapshot.data) ? snapshot.data : []
+		for (const item of stored) {
+			if (item && item.entry) known[item.entry.mal_id + "|" + item.increment] = true
+		}
+		const fresh = []
+		for (const item of entries) {
+			if (known[item.entry.mal_id + "|" + item.increment]) continue
+			fresh.push({ anime_id: item.entry.mal_id, title: item.entry.name, episode: item.increment, date: item.date })
+		}
+		return fresh
+	}
+
+	const summarize = (message, fresh) => {
+		logLine(log, "info", message, summaryFields(counted.stats, Date.now() - startedAt, fresh.length, 0, { entries: fresh }, null))
+	}
 
 	//Find the latest created record
 	const latest = $app.findRecordsByFilter(
@@ -137,18 +170,18 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 		const normalizedApiData = JSON.stringify(sortKeys(apiData));
 
 		if (normalizedDbData === normalizedApiData) {
-			log.info("[AnimeHistory] No new anime history found - database is up to date")
 			alerts.success("history")
+			summarize("[AnimeHistory] no new entries", [])
 			return
 		}
 	}
 
-	log.info("[AnimeHistory] New anime history detected - saving " + entries.length + " entries to database...")
+	const fresh = newSince(latest === undefined ? null : readJson(latest, "data", null))
 
 	const record = new Record($app.findCollectionByNameOrId("anime_history"))
 	record.set("data", apiData)
 	$app.save(record)
 
-	log.info("[AnimeHistory] New anime history saved successfully!")
 	alerts.success("history")
+	summarize("[AnimeHistory] saved " + fresh.length + " new entries", fresh)
 })

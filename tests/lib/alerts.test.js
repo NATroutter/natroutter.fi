@@ -186,6 +186,119 @@ test("sendGotify returns false for a non-200 answer", () => {
 	assert.strictEqual(sendGotify(deps, "t", "m", 5), false);
 });
 
+const infoLines = (app) => app.logs.filter(([level]) => level === "info");
+const warnLines = (app) => app.logs.filter(([level]) => level === "warn");
+
+test("sending an alert writes one info line with the state in its fields", () => {
+	const { alerts, app } = setup();
+	alerts.failure("list.stale", "list has not synced", { immediate: true });
+	assert.deepStrictEqual(infoLines(app), [
+		[
+			"info",
+			"[Alerts] list.stale alert sent",
+			{
+				kind: "list.stale",
+				consecutive_failures: 1,
+				alerting: true,
+				immediate: true,
+				last_error: "list has not synced",
+				sent: true,
+			},
+		],
+	]);
+});
+
+test("a reminder writes an info line too", () => {
+	const { alerts, app } = setup({
+		status: statusRecord({
+			consecutive_failures: 5,
+			alerting: true,
+			last_alert_at: new Date(NOW.getTime() - 25 * HOUR).toISOString(),
+		}),
+	});
+	alerts.failure("details", "MAL API status 500");
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	assert.strictEqual(lines[0][1], "[Alerts] details reminder sent");
+	assert.deepStrictEqual(lines[0][2], {
+		kind: "details",
+		consecutive_failures: 6,
+		alerting: true,
+		immediate: false,
+		last_error: "MAL API status 500",
+		sent: true,
+	});
+});
+
+test("a failure below the alert threshold writes no info line", () => {
+	const { alerts, app } = setup();
+	alerts.failure("details", "MAL API status 500");
+	assert.strictEqual(infoLines(app).length, 0);
+});
+
+test("clearing an alert writes one info line", () => {
+	const { alerts, app } = setup({
+		status: statusRecord({
+			consecutive_failures: 4,
+			alerting: true,
+			last_error: "MAL API status 500",
+			last_alert_at: NOW.toISOString(),
+		}),
+	});
+	alerts.success("details");
+	assert.deepStrictEqual(infoLines(app), [
+		[
+			"info",
+			"[Alerts] details recovered, alert cleared",
+			{
+				kind: "details",
+				consecutive_failures: 4,
+				alerting: false,
+				immediate: false,
+				last_error: "MAL API status 500",
+				sent: true,
+			},
+		],
+	]);
+	alerts.success("details");
+	assert.strictEqual(infoLines(app).length, 1);
+});
+
+test("a Gotify warning carries the alert state and sent false", () => {
+	const { alerts, app } = setup({ env: { GOTIFY_URL: "", GOTIFY_TOKEN: "secret-token" } });
+	alerts.failure("list.stale", "stale", { immediate: true });
+	const warnings = warnLines(app);
+	assert.strictEqual(warnings.length, 1);
+	assert.deepStrictEqual(warnings[0][2], {
+		kind: "list.stale",
+		consecutive_failures: 1,
+		alerting: false,
+		immediate: true,
+		last_error: "stale",
+		sent: false,
+	});
+});
+
+test("a rejected Gotify send warns with the error and sent false", () => {
+	const { alerts, app } = setup({ http: () => respond(401, "unauthorized") });
+	alerts.failure("details", "MAL API status 500", { immediate: true });
+	const warnings = warnLines(app);
+	assert.strictEqual(warnings.length, 1);
+	assert.strictEqual(warnings[0][2].sent, false);
+	assert.strictEqual(warnings[0][2].kind, "details");
+	assert.match(warnings[0][2].error, /401/);
+	assert.strictEqual(infoLines(app).length, 0);
+});
+
+test("the token and the Gotify URL never appear in a log field", () => {
+	const { alerts, app } = setup({ http: () => respond(500, "boom") });
+	alerts.failure("details", "MAL API status 500", { immediate: true });
+	alerts.success("details");
+	const text = JSON.stringify(app.logs);
+	assert.ok(!text.includes("secret-token"));
+	assert.ok(!text.includes("gotify.example"));
+});
+
 test("stale thresholds match the plan", () => {
 	assert.deepStrictEqual(STALE_THRESHOLDS_MS, {
 		list: 30 * 60000,

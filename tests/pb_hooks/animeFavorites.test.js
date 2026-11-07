@@ -55,7 +55,7 @@ test("does not save when favorites did not change", () => {
 	const second = run({ app: first.app });
 	assert.strictEqual(second.app.records("anime_favorites").length, 1);
 	assert.strictEqual(saves, 0);
-	assert.ok(second.app.logs.some(([, message]) => /up to date/.test(message)));
+	assert.ok(second.app.logs.some(([, message]) => /no changes/.test(message)));
 	assert.strictEqual(statusOf(second.app, "favorites").get("consecutive_failures"), 0);
 });
 
@@ -127,6 +127,83 @@ test("other statuses and request errors write nothing and count one failure", ()
 		assert.strictEqual(statusOf(app, "favorites").get("consecutive_failures"), 1);
 		assert.strictEqual(statusOf(app, "favorites").get("alerting"), false);
 	}
+});
+
+const infoLines = (app) =>
+	app.logs.filter(([level, message]) => level === "info" && message.startsWith("[AnimeFavorites]"));
+
+test("a first run writes one summary line naming every added favorite", () => {
+	const { app } = run();
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	const [, message, fields] = lines[0];
+	assert.strictEqual(message, "[AnimeFavorites] saved 8 anime and 4 characters");
+	assert.strictEqual(typeof fields.durationMs, "number");
+	assert.strictEqual(fields.requests, 1);
+	assert.strictEqual(fields.updated, 1);
+	assert.strictEqual(fields.failed, 0);
+	const saved = app.records("anime_favorites")[0].get("data").data;
+	assert.deepStrictEqual(
+		fields.anime_added,
+		saved.anime.map((a) => ({ id: a.mal_id, name: a.title })),
+	);
+	assert.deepStrictEqual(
+		fields.characters_added,
+		saved.characters.map((c) => ({ id: c.mal_id, name: c.name })),
+	);
+	assert.strictEqual(fields.anime_added.length, 8);
+	assert.ok(fields.anime_added.every((a) => typeof a.id === "number" && a.name.length > 0));
+	assert.deepStrictEqual(fields.anime_removed, []);
+	assert.deepStrictEqual(fields.characters_removed, []);
+});
+
+test("a changed profile names what was added and what was removed", () => {
+	const previous = {
+		data: {
+			anime: [{ mal_id: 999, title: "Gone show" }],
+			characters: [{ mal_id: 888, name: "Gone character" }],
+		},
+	};
+	const app = createFakeApp({ collections: { anime_favorites: [{ id: "fav1", data: previous }] } });
+	run({ app });
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	assert.deepStrictEqual(lines[0][2].anime_removed, [{ id: 999, name: "Gone show" }]);
+	assert.deepStrictEqual(lines[0][2].characters_removed, [{ id: 888, name: "Gone character" }]);
+	assert.strictEqual(lines[0][2].anime_added.length, 8);
+	assert.strictEqual(lines[0][2].characters_added.length, 4);
+});
+
+test("an unchanged profile writes one line saying there are no changes", () => {
+	const first = run();
+	first.app.logs.length = 0;
+	const second = run({ app: first.app });
+	const lines = infoLines(second.app);
+	assert.strictEqual(lines.length, 1);
+	assert.strictEqual(lines[0][1], "[AnimeFavorites] no changes");
+	assert.strictEqual(lines[0][2].requests, 1);
+	assert.strictEqual(lines[0][2].updated, 0);
+	assert.deepStrictEqual(lines[0][2].anime_added, []);
+	assert.deepStrictEqual(lines[0][2].anime_removed, []);
+	assert.deepStrictEqual(lines[0][2].characters_added, []);
+	assert.deepStrictEqual(lines[0][2].characters_removed, []);
+});
+
+test("a failed profile fetch logs the status and error as fields and no summary", () => {
+	const { app } = run({ http: () => respond(503, "") });
+	assert.deepStrictEqual(infoLines(app), []);
+	const errors = app.logs.filter(([level]) => level === "error");
+	assert.strictEqual(errors.length, 1);
+	assert.strictEqual(errors[0][2].status, 503);
+	assert.strictEqual(errors[0][2].error, "MAL profile status 503");
+});
+
+test("the Gotify token never reaches a log field", () => {
+	const env = { GOTIFY_URL: "https://gotify.test", GOTIFY_TOKEN: "tok-secret-value" };
+	const { app } = run({ env, http: gotifyOr(() => respond(403, "")) });
+	assert.ok(app.logs.length > 0);
+	assert.ok(!JSON.stringify(app.logs).includes("tok-secret-value"));
+	assert.ok(!JSON.stringify(app.logs).includes("gotify.test"));
 });
 
 test("only calls myanimelist.net", () => {

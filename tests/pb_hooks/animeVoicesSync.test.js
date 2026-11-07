@@ -5,6 +5,7 @@ const path = require("node:path");
 const { createFakeApp } = require("../helpers/fakeApp");
 const { loadHook, respond } = require("../helpers/pbHarness");
 const { buildCharacterData } = require("../../.pb_hooks/lib/characters.js");
+const { parseCharactersPage } = require("../../.pb_hooks/lib/malHtml.js");
 
 const HOOK = path.join(__dirname, "..", "..", ".pb_hooks", "animeVoicesSync.pb.js");
 const FIXTURES = path.join(__dirname, "..", "fixtures");
@@ -218,6 +219,123 @@ test("a show whose page lists no characters and has no cast is a valid result", 
 	const series = app.records("anime_series")[0];
 	assert.strictEqual(series.get("dubbed"), false);
 	assert.strictEqual(series.get("voices_fetched_at"), NOW.toISOString());
+});
+
+const infoLines = (app) =>
+	app.logs.filter(([level, message]) => level === "info" && message.startsWith("[AnimeVoicesSync]"));
+const errorLines = (app) =>
+	app.logs.filter(([level, message]) => level === "error" && message.startsWith("[AnimeVoicesSync]"));
+
+test("a run with work writes one summary line with a field by field show entry", () => {
+	const parsed = parseCharactersPage(page);
+	const withVoices = parsed.characters.filter((c) => c.voice_actors.length > 0);
+	const actorIds = new Set();
+	const languages = new Set();
+	for (const character of parsed.characters) {
+		for (const actor of character.voice_actors) {
+			actorIds.add(actor.mal_id);
+			languages.add(actor.language);
+		}
+	}
+	assert.ok(withVoices.length > 0);
+
+	const { app } = run({ series: [seriesRow({ title: "Show" })], characters: castRecords() });
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	const [, message, fields] = lines[0];
+	assert.strictEqual(message, "[AnimeVoicesSync] updated 1 shows, 0 failed, 0 still missing voices");
+	assert.strictEqual(typeof fields.durationMs, "number");
+	assert.strictEqual(fields.requests, 1);
+	assert.strictEqual(fields.updated, 1);
+	assert.strictEqual(fields.failed, 0);
+	assert.strictEqual(fields.remaining, 0);
+	assert.deepStrictEqual(fields.dubbed, [61987]);
+	assert.deepStrictEqual(fields.shows, [
+		{
+			anime_id: 61987,
+			title: "Show",
+			result: "updated",
+			characters_with_voices: withVoices.length,
+			voice_actors: actorIds.size,
+			languages: Array.from(languages).sort(),
+			dubbed: true,
+		},
+	]);
+});
+
+test("a 403 is a failed show, ends the run and still writes the summary", () => {
+	const { app } = run({
+		series: [seriesRow({ title: "Show" }), seriesRow({ anime_id: 2 })],
+		characters: castRecords(),
+		http: (opts) => (opts.url.includes("gotify") ? respond(200, {}) : respond(403, "denied")),
+	});
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	assert.strictEqual(lines[0][1], "[AnimeVoicesSync] updated 0 shows, 1 failed, 2 still missing voices");
+	// The MAL request plus the immediate Gotify alert
+	assert.strictEqual(lines[0][2].requests, 2);
+	assert.deepStrictEqual(lines[0][2].dubbed, []);
+	assert.deepStrictEqual(lines[0][2].shows, [
+		{
+			anime_id: 61987,
+			title: "Show",
+			result: "failed",
+			error: "MAL characters page status 403 (anime 61987)",
+			status: 403,
+		},
+	]);
+	const errors = errorLines(app);
+	assert.strictEqual(errors.length, 1);
+	assert.strictEqual(errors[0][2].anime_id, 61987);
+	assert.strictEqual(errors[0][2].title, "Show");
+	assert.strictEqual(errors[0][2].status, 403);
+	assert.strictEqual(errors[0][2].error, "MAL characters page status 403 (anime 61987)");
+});
+
+test("a changed page layout is a failed show with status 200", () => {
+	const { app } = run({
+		series: [seriesRow({ title: "Show" })],
+		characters: castRecords(),
+		http: (opts) => (opts.url.includes("gotify") ? respond(200, {}) : respond(200, "<html>Too Many Requests</html>")),
+	});
+	const show = infoLines(app)[0][2].shows[0];
+	assert.strictEqual(show.result, "failed");
+	assert.strictEqual(show.status, 200);
+	assert.strictEqual(show.error, "MAL characters page layout may have changed (anime 61987)");
+});
+
+test("a request error is a failed show with status 0", () => {
+	const { app } = run({
+		series: [seriesRow({ title: "Show" })],
+		characters: castRecords(),
+		http: () => {
+			throw new Error("dial tcp timeout");
+		},
+	});
+	const show = infoLines(app)[0][2].shows[0];
+	assert.strictEqual(show.status, 0);
+	assert.strictEqual(show.error, "MAL characters page request failed: dial tcp timeout (anime 61987)");
+});
+
+test("an idle run writes no info line", () => {
+	const noCast = run({ series: [seriesRow({ cast_fetched_at: undefined })], characters: castRecords() });
+	assert.deepStrictEqual(infoLines(noCast.app), []);
+	const fresh = run({ series: [seriesRow({ voices_fetched_at: ago(60000) })], characters: castRecords() });
+	assert.deepStrictEqual(infoLines(fresh.app), []);
+});
+
+test("the Gotify token never reaches a log line or field", () => {
+	const env = { GOTIFY_URL: "https://gotify.test", GOTIFY_TOKEN: "gotify-token-secret" };
+	const { app } = run({
+		series: [seriesRow()],
+		characters: castRecords(),
+		env,
+		http: (opts) => (opts.url.includes("gotify") ? respond(200, {}) : respond(403, "denied")),
+	});
+	assert.ok(app.logs.some(([level, message]) => level === "info" && message.startsWith("[Alerts]")));
+	const text = JSON.stringify(app.logs);
+	assert.ok(!text.includes("gotify-token-secret"));
+	assert.ok(!text.includes("gotify.test"));
 });
 
 test("handles at most 2 shows per run", () => {

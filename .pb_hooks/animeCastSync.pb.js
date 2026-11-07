@@ -1,5 +1,6 @@
 // Fills the cast of a few due shows per run from the official MAL API.
 // Each cast entry becomes one anime_characters record, the series keeps the ids in MAL order plus role and favorites.
+// A run that did work writes one summary log line, the per show details are in its fields.
 cronAdd("Sync Anime Cast", "* * * * *", () => {
 	const { REQUEST_GAP_MS } = require(`${__hooks}/lib/config.js`)
 	const { fetchCast } = require(`${__hooks}/lib/malApi.js`)
@@ -7,10 +8,13 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
 	const { loadAllSeries, pickDue, markKindFailed, markKindOk } = require(`${__hooks}/lib/schedule.js`)
 	const { readJson } = require(`${__hooks}/lib/records.js`)
+	const { countingHttp, logLine, summaryFields, countMissing } = require(`${__hooks}/lib/runLog.js`)
 
+	const startedAt = Date.now()
+	const counted = countingHttp($http)
 	const deps = {
 		app: $app,
-		http: $http,
+		http: counted.http,
 		env: (name) => $os.getenv(name),
 		log: $app.logger(),
 		newRecord: (collectionName) => new Record($app.findCollectionByNameOrId(collectionName)),
@@ -24,24 +28,47 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 	const alerts = createAlerts(deps, now)
 
 	if (!deps.env("MAL_CLIENT_ID")) {
-		deps.log.error("[AnimeCastSync] cast sync skipped because MAL_CLIENT_ID is not set")
+		logLine(deps.log, "error", "[AnimeCastSync] cast sync skipped because MAL_CLIENT_ID is not set", {
+			error: "MAL_CLIENT_ID is not set",
+		})
 		alerts.failure("cast", "MAL_CLIENT_ID is not set")
 		return
 	}
 
-	const due = pickDue(loadAllSeries(deps), "cast", "cast_fetched_at", now, SHOWS_PER_RUN)
+	const allSeries = loadAllSeries(deps)
+	const due = pickDue(allSeries, "cast", "cast_fetched_at", now, SHOWS_PER_RUN)
 	if (due.length === 0) return
 
-	function failShow(record, animeId, message) {
-		deps.log.error("[AnimeCastSync] " + message)
+	const shows = []
+	let updated = 0
+	let failed = 0
+
+	function failShow(record, animeId, message, status) {
+		const title = record.getString("title")
+		logLine(deps.log, "error", "[AnimeCastSync] " + message, {
+			anime_id: animeId,
+			title: title,
+			status: status,
+			error: message,
+		})
+		failed++
+		shows.push({ anime_id: animeId, title: title, result: "failed", error: message, status: status })
 		markKindFailed(record, "cast", message, now)
 		try {
 			deps.app.save(record)
 		} catch (err) {
-			deps.log.error(`[AnimeCastSync] Failed to save anime ${animeId}: ${err}`)
+			logLine(deps.log, "error", `[AnimeCastSync] Failed to save anime ${animeId}: ${err}`, {
+				anime_id: animeId,
+				title: title,
+				status: 0,
+				error: String(err),
+			})
 		}
 		alerts.failure("cast", message)
 	}
+
+	// Set while a show is handled: how many of its characters had no record yet
+	let newCharacters = 0
 
 	function findOrCreateCharacter(characterId) {
 		try {
@@ -49,6 +76,7 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 		} catch (err) {
 			const created = deps.newRecord("anime_characters")
 			created.set("character_id", characterId)
+			newCharacters++
 			return created
 		}
 	}
@@ -56,6 +84,7 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 	let first = true
 	for (const record of due) {
 		const animeId = record.get("anime_id")
+		const title = record.getString("title")
 		if (!first) deps.sleep(REQUEST_GAP_MS)
 		first = false
 
@@ -65,18 +94,20 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 				result.status === 0
 					? `MAL cast request failed: ${result.error} (anime ${animeId})`
 					: `MAL cast status ${result.status} (anime ${animeId})`
-			failShow(record, animeId, message)
+			failShow(record, animeId, message, result.status)
 			continue
 		}
 
 		if (result.cast.length === 0 && record.getStringSlice("characters").length > 0) {
-			failShow(record, animeId, `MAL cast was empty for a show with a known cast (anime ${animeId})`)
+			failShow(record, animeId, `MAL cast was empty for a show with a known cast (anime ${animeId})`, result.status)
 			continue
 		}
 
 		const ids = []
 		const meta = {}
+		let mainCharacters = 0
 		let saveFailed = false
+		newCharacters = 0
 		for (const entry of result.cast) {
 			const node = entry.node
 			try {
@@ -86,14 +117,21 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 				deps.app.save(character)
 				ids.push(character.id)
 				meta[String(node.id)] = { role: entry.role, favorites: node.num_favorites || 0 }
+				if (entry.role === "Main") mainCharacters++
 			} catch (err) {
-				deps.log.error(`[AnimeCastSync] Failed to save character ${node.id} of anime ${animeId}: ${err}`)
+				logLine(deps.log, "error", `[AnimeCastSync] Failed to save character ${node.id} of anime ${animeId}: ${err}`, {
+					anime_id: animeId,
+					title: title,
+					character_id: node.id,
+					status: 0,
+					error: String(err),
+				})
 				saveFailed = true
 				break
 			}
 		}
 		if (saveFailed) {
-			failShow(record, animeId, `could not save the cast of anime ${animeId}`)
+			failShow(record, animeId, `could not save the cast of anime ${animeId}`, 0)
 			continue
 		}
 
@@ -104,10 +142,34 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 		try {
 			deps.app.save(record)
 		} catch (err) {
-			deps.log.error(`[AnimeCastSync] Failed to save anime ${animeId}: ${err}`)
+			logLine(deps.log, "error", `[AnimeCastSync] Failed to save anime ${animeId}: ${err}`, {
+				anime_id: animeId,
+				title: title,
+				status: 0,
+				error: String(err),
+			})
+			failed++
+			shows.push({ anime_id: animeId, title: title, result: "failed", error: `could not save anime ${animeId}`, status: 0 })
 			alerts.failure("cast", `could not save anime ${animeId}`)
 			continue
 		}
+		updated++
+		shows.push({
+			anime_id: animeId,
+			title: title,
+			result: "updated",
+			characters: ids.length,
+			new_characters: newCharacters,
+			main_characters: mainCharacters,
+		})
 		alerts.success("cast")
 	}
+
+	const remaining = countMissing(allSeries, "cast_fetched_at")
+	logLine(
+		deps.log,
+		"info",
+		`[AnimeCastSync] updated ${updated} shows, ${failed} failed, ${remaining} still missing cast`,
+		summaryFields(counted.stats, Date.now() - startedAt, updated, failed, { remaining: remaining }, shows),
+	)
 })
