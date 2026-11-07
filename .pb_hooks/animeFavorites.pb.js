@@ -40,6 +40,12 @@ cronAdd("Update Anime Favorites", "0 * * * *", () => {
 		return
 	}
 
+	// A page that parses to nothing is a broken fetch, don't wipe the cached favorites with it
+	if (parsed.anime.length === 0 && parsed.characters.length === 0) {
+		fail("MAL profile page has no favorite entries")
+		return
+	}
+
 	// Only one record is kept, it is updated in place when the data changes
 	let record = deps.app.findRecordsByFilter("anime_favorites", "", "-updated", 1, 0)[0]
 	const apiData = { data: parsed }

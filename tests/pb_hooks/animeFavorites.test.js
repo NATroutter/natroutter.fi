@@ -85,6 +85,25 @@ test("a page without favorites sections changes nothing and alerts at once", () 
 	assert.ok(hook.httpCalls.some((c) => c.url === "https://gotify.test/message"));
 });
 
+test("a page with both sections but no entries keeps cached data and alerts normally", () => {
+	const good = { data: { anime: [1], characters: [2] } };
+	const app = createFakeApp({ collections: { anime_favorites: [{ id: "fav1", data: good }] } });
+	let saves = 0;
+	const originalSave = app.save;
+	app.save = (r) => {
+		if (r.collectionName === "anime_favorites") saves++;
+		return originalSave.call(app, r);
+	};
+	const page = '<html><body><ul id="anime_favorites"></ul><ul id="character_favorites"></ul></body></html>';
+	const { hook } = run({ app, env: GOTIFY, http: gotifyOr(() => respond(200, page)) });
+	assert.strictEqual(saves, 0);
+	assert.deepStrictEqual(JSON.parse(JSON.stringify(app.records("anime_favorites")[0].get("data"))), good);
+	const status = statusOf(app, "favorites");
+	assert.strictEqual(status.get("consecutive_failures"), 1);
+	assert.strictEqual(status.get("alerting"), false);
+	assert.ok(!hook.httpCalls.some((c) => c.url === "https://gotify.test/message"));
+});
+
 test("403 and 429 alert at once and write nothing", () => {
 	for (const code of [403, 429]) {
 		const { hook, app } = run({ env: GOTIFY, http: gotifyOr(() => respond(code, "")) });
