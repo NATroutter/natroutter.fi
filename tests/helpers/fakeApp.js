@@ -149,6 +149,14 @@ function createFakeApp({ collections, copyOnRead } = {}) {
 		records(collection) {
 			return list(collection);
 		},
+		// Plain copies of every stored row, so two runs can be compared field by field
+		snapshot() {
+			const result = {};
+			for (const [name, rows] of store.entries()) {
+				result[name] = rows.map((record) => JSON.parse(JSON.stringify(recordData.get(record))));
+			}
+			return result;
+		},
 	};
 }
 

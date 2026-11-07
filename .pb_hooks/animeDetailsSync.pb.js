@@ -9,7 +9,7 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
 	const { loadAllSeries, pickDue, markKindFailed, markKindOk } = require(`${__hooks}/lib/schedule.js`)
 	const { readJson } = require(`${__hooks}/lib/records.js`)
-	const { countingHttp, logLine, summaryFields, countMissing } = require(`${__hooks}/lib/runLog.js`)
+	const { countingHttp, logLine, safeFields, summaryFields, countMissing } = require(`${__hooks}/lib/runLog.js`)
 
 	const startedAt = Date.now()
 	const counted = countingHttp($http)
@@ -200,7 +200,14 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 		}
 		updated++
 		updatedIds[record.id] = true
-		shows.push(describeShow(animeId, title, details, anilist))
+		// The show is saved by now, so a throw here only costs the counts and never marks the show failed
+		shows.push(
+			safeFields(() => describeShow(animeId, title, details, anilist), {
+				anime_id: animeId,
+				title: title,
+				result: "updated",
+			}),
+		)
 	}
 
 	for (const record of due) {

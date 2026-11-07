@@ -232,7 +232,7 @@ test("an unchanged list still writes a summary but names no shows", () => {
 	assert.deepStrictEqual(lines[0][2].shows, []);
 });
 
-test("60 changed entries list 50 shows and count 10 as truncated", () => {
+test("60 changed entries list 50 shows and count 10 in truncated_shows", () => {
 	const ids = Array.from({ length: 60 }, (_, i) => i + 1);
 	const { app } = run({
 		series: ids.map((id) => oldRow(id, "Show " + id, "plan_to_watch")),
@@ -242,7 +242,8 @@ test("60 changed entries list 50 shows and count 10 as truncated", () => {
 	assert.strictEqual(lines.length, 1);
 	assert.strictEqual(lines[0][1], "[AnimeListSync] 60 list entries, 60 changed, 0 new");
 	assert.strictEqual(lines[0][2].shows.length, 50);
-	assert.strictEqual(lines[0][2].truncated, 10);
+	assert.strictEqual(lines[0][2].truncated_shows, 10);
+	assert.ok(!("truncated" in lines[0][2]));
 });
 
 test("a save failure is listed as a failed show", () => {
@@ -313,4 +314,21 @@ test("list paging past 20 pages is a failure that writes nothing", () => {
 	assert.strictEqual(errors.length, 1);
 	assert.strictEqual(errors[0][2].error, "MAL list paging went past 20 pages");
 	assert.strictEqual(errors[0][2].status, 200);
+});
+
+test("the error line of a failed list run carries the duration and the request count", () => {
+	const failures = [() => respond(503, "busy"), () => respond(200, { nope: true }), () => respond(200, { data: [] })];
+	for (const http of failures) {
+		const { app } = run({ http });
+		const errors = app.logs.filter(([level]) => level === "error");
+		assert.strictEqual(errors.length, 1);
+		assert.strictEqual(typeof errors[0][2].durationMs, "number");
+		assert.strictEqual(errors[0][2].requests, 1);
+		assert.deepStrictEqual(infoLines(app), []);
+	}
+	const noClientId = run({ env: {} });
+	const [, , fields] = noClientId.app.logs.find(([level]) => level === "error");
+	assert.strictEqual(typeof fields.durationMs, "number");
+	assert.strictEqual(fields.requests, 0);
+	assert.strictEqual(fields.error, "MAL_CLIENT_ID is not set");
 });

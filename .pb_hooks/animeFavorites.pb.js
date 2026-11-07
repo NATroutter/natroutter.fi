@@ -7,7 +7,7 @@ cronAdd("Update Anime Favorites", "0 * * * *", () => {
 	const { requestText } = require(`${__hooks}/lib/request.js`)
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
 	const { readJson } = require(`${__hooks}/lib/records.js`)
-	const { countingHttp, logLine, summaryFields } = require(`${__hooks}/lib/runLog.js`)
+	const { countingHttp, logLine, safeFields, failureFields, summaryFields } = require(`${__hooks}/lib/runLog.js`)
 
 	const startedAt = Date.now()
 	const counted = countingHttp($http)
@@ -24,8 +24,14 @@ cronAdd("Update Anime Favorites", "0 * * * *", () => {
 	const now = new Date()
 	const alerts = createAlerts(deps, now)
 
+	// The error line also carries the duration and the request count, a run that stops here writes no summary
 	function fail(message, status, options) {
-		logLine(deps.log, "error", "[AnimeFavorites] " + message + " - keeping cached data", { status: status, error: message })
+		logLine(
+			deps.log,
+			"error",
+			"[AnimeFavorites] " + message + " - keeping cached data",
+			failureFields(counted.stats, Date.now() - startedAt, { status: status, error: message }),
+		)
 		alerts.failure("favorites", message, options)
 	}
 
@@ -42,24 +48,22 @@ cronAdd("Update Anime Favorites", "0 * * * *", () => {
 		return result
 	}
 
+	// A throw while the added and removed lists are built only costs those fields
 	const summarize = (message, saved, failedRun, previous, current) => {
+		const changes = safeFields(
+			() => ({
+				anime_added: onlyIn(listOf(current, "anime"), listOf(previous, "anime"), "anime"),
+				anime_removed: onlyIn(listOf(previous, "anime"), listOf(current, "anime"), "anime"),
+				characters_added: onlyIn(listOf(current, "characters"), listOf(previous, "characters"), "characters"),
+				characters_removed: onlyIn(listOf(previous, "characters"), listOf(current, "characters"), "characters"),
+			}),
+			{},
+		)
 		logLine(
 			deps.log,
 			"info",
 			message,
-			summaryFields(
-				counted.stats,
-				Date.now() - startedAt,
-				saved ? 1 : 0,
-				failedRun ? 1 : 0,
-				{
-					anime_added: onlyIn(listOf(current, "anime"), listOf(previous, "anime"), "anime"),
-					anime_removed: onlyIn(listOf(previous, "anime"), listOf(current, "anime"), "anime"),
-					characters_added: onlyIn(listOf(current, "characters"), listOf(previous, "characters"), "characters"),
-					characters_removed: onlyIn(listOf(previous, "characters"), listOf(current, "characters"), "characters"),
-				},
-				null,
-			),
+			summaryFields(counted.stats, Date.now() - startedAt, saved ? 1 : 0, failedRun ? 1 : 0, changes, null),
 		)
 	}
 

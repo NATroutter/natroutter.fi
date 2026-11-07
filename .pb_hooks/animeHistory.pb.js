@@ -11,7 +11,7 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 	const { decodeEntities } = require(`${__hooks}/lib/malText.js`)
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
 	const { readJson } = require(`${__hooks}/lib/records.js`)
-	const { countingHttp, logLine, summaryFields } = require(`${__hooks}/lib/runLog.js`)
+	const { countingHttp, logLine, safeFields, failureFields, summaryFields } = require(`${__hooks}/lib/runLog.js`)
 
 	const startedAt = Date.now()
 	const counted = countingHttp($http)
@@ -27,19 +27,26 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 	const log = deps.log
 	const alerts = createAlerts(deps, new Date())
 
+	// The error line of a run that stops before its summary still carries the duration and the request count
+	const errorFields = (fields) => failureFields(counted.stats, Date.now() - startedAt, fields)
+
 	const res = requestText(deps, RSS_URL, { timeout: 30 })
 	if (!res.ok) {
 		if (res.status === 0) {
-			logLine(log, "error", "[AnimeHistory] RSS request failed - keeping cached data: " + res.error, {
-				status: 0,
-				error: res.error,
-			})
+			logLine(
+				log,
+				"error",
+				"[AnimeHistory] RSS request failed - keeping cached data: " + res.error,
+				errorFields({ status: 0, error: res.error }),
+			)
 			alerts.failure("history", "MAL RSS request failed: " + res.error)
 		} else {
-			logLine(log, "error", "[AnimeHistory] RSS request failed with status code: " + res.status + " - keeping cached data", {
-				status: res.status,
-				error: "MAL RSS status " + res.status,
-			})
+			logLine(
+				log,
+				"error",
+				"[AnimeHistory] RSS request failed with status code: " + res.status + " - keeping cached data",
+				errorFields({ status: res.status, error: "MAL RSS status " + res.status }),
+			)
 			alerts.failure("history", "MAL RSS status " + res.status)
 		}
 		return
@@ -107,10 +114,12 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 
 	// MAL sometimes answers with an error page instead of the feed, don't save an empty snapshot from that
 	if (entries.length === 0) {
-		logLine(log, "warn", "[AnimeHistory] RSS feed has no watched episodes - keeping cached data", {
-			status: res.status,
-			error: "MAL RSS feed has no watched episodes",
-		})
+		logLine(
+			log,
+			"warn",
+			"[AnimeHistory] RSS feed has no watched episodes - keeping cached data",
+			errorFields({ status: res.status, error: "MAL RSS feed has no watched episodes" }),
+		)
 		alerts.failure("history", "MAL RSS feed has no watched episodes")
 		return
 	}
@@ -170,12 +179,14 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 		}
 	}
 
-	const fresh = newSince(latest === undefined ? null : readJson(latest, "data", null))
-
 	const record = new Record($app.findCollectionByNameOrId("anime_history"))
 	record.set("data", apiData)
 	$app.save(record)
 
 	alerts.success("history")
-	summarize("[AnimeHistory] saved " + fresh.length + " new entries", fresh)
+
+	// Built after the save and the alert, so a throw only costs the log fields.
+	// A feed that only reordered or lost entries is still saved, but has nothing new to name.
+	const fresh = safeFields(() => newSince(latest === undefined ? null : readJson(latest, "data", null)), [])
+	summarize(fresh.length > 0 ? "[AnimeHistory] saved " + fresh.length + " new entries" : "[AnimeHistory] no new entries", fresh)
 })

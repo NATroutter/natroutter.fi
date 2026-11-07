@@ -537,3 +537,15 @@ test("an unexpected error in one show marks it failed and the next show is still
 	assert.deepStrictEqual(fields.shows[0], { anime_id: 1, title: "Broken", result: "failed", error: message, status: 0 });
 	assert.strictEqual(statusOf(app, "voices").get("consecutive_failures"), 1);
 });
+
+test("an actor without a language adds no empty language to the summary", () => {
+	// The first voice actor row of the page loses its language
+	const html = page.replace("js-anime-character-language", "js-anime-character-note");
+	const { app } = pageRun(html, seriesRow({ title: "Show" }), castRecords());
+	const show = infoLines(app)[0][2].shows[0];
+	assert.strictEqual(show.result, "updated");
+	assert.ok(show.languages.length > 0);
+	for (const language of show.languages) {
+		assert.ok(language !== "" && language !== "undefined", "language: " + JSON.stringify(language));
+	}
+});

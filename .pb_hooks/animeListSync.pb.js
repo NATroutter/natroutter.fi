@@ -7,7 +7,7 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 	const { requestJson } = require(`${__hooks}/lib/request.js`)
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
 	const { readDate, readJson } = require(`${__hooks}/lib/records.js`)
-	const { countingHttp, logLine, summaryFields } = require(`${__hooks}/lib/runLog.js`)
+	const { countingHttp, logLine, safeFields, failureFields, summaryFields } = require(`${__hooks}/lib/runLog.js`)
 
 	const startedAt = Date.now()
 	const counted = countingHttp($http)
@@ -29,6 +29,9 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 	const now = new Date()
 	const alerts = createAlerts(deps, now)
 
+	// The error line of a run that stops before its summary still carries the duration and the request count
+	const errorFields = (fields) => failureFields(counted.stats, Date.now() - startedAt, fields)
+
 	// Runs at most every LIST_STATUS_SYNC_INTERVAL_MINUTES, judged by the newest list_status_synced_at
 	const newest = $app.findRecordsByFilter("anime_series", "", "-list_status_synced_at", 1, 0)
 	if (newest.length > 0) {
@@ -40,16 +43,19 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 
 	const clientId = $os.getenv("MAL_CLIENT_ID")
 	if (!clientId) {
-		logLine(deps.log, "error", "[AnimeListSync] MAL list sync skipped because MAL_CLIENT_ID is not set", {
-			error: "MAL_CLIENT_ID is not set",
-		})
+		logLine(
+			deps.log,
+			"error",
+			"[AnimeListSync] MAL list sync skipped because MAL_CLIENT_ID is not set",
+			errorFields({ error: "MAL_CLIENT_ID is not set" }),
+		)
 		alerts.failure("list", "MAL_CLIENT_ID is not set")
 		return
 	}
 
 	// Logs and reports a failed list fetch, the run then writes nothing
 	const failList = (message, status) => {
-		logLine(deps.log, "error", "[AnimeListSync] " + message, { status: status, error: message })
+		logLine(deps.log, "error", "[AnimeListSync] " + message, errorFields({ status: status, error: message }))
 		alerts.failure("list", message)
 	}
 
@@ -75,10 +81,12 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 			return
 		}
 		if (!res.json || !Array.isArray(res.json.data)) {
-			logLine(deps.log, "error", "[AnimeListSync] MAL anime list response was malformed", {
-				status: res.status,
-				error: "MAL list response was malformed",
-			})
+			logLine(
+				deps.log,
+				"error",
+				"[AnimeListSync] MAL anime list response was malformed",
+				errorFields({ status: res.status, error: "MAL list response was malformed" }),
+			)
 			alerts.failure("list", "MAL list response was malformed")
 			return
 		}
@@ -87,7 +95,7 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 	}
 
 	if (entries.length === 0) {
-		logLine(deps.log, "error", "[AnimeListSync] MAL anime list was empty", { status: 200, error: "MAL list was empty" })
+		logLine(deps.log, "error", "[AnimeListSync] MAL anime list was empty", errorFields({ status: 200, error: "MAL list was empty" }))
 		alerts.failure("list", "MAL list was empty")
 		return
 	}
@@ -127,8 +135,12 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 
 		const title = entry.node.title || ""
 		const listStatus = entry.list_status || {}
-		const changes = diffFields(isNew ? {} : readJson(record, "list_status", {}) || {}, listStatus)
-		if (!isNew && record.getString("title") !== title) changes.title = [record.getString("title"), title]
+		// Built before the save because the save overwrites the old values. A throw only costs the log fields.
+		const changes = safeFields(() => {
+			const found = diffFields(isNew ? {} : readJson(record, "list_status", {}) || {}, listStatus)
+			if (!isNew && record.getString("title") !== title) found.title = [record.getString("title"), title]
+			return found
+		}, {})
 
 		record.set("anime_id", animeId)
 		record.set("title", title)

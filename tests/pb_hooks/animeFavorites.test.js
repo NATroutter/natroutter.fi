@@ -307,3 +307,14 @@ test("a first run with an empty anime section saves the empty list", () => {
 	assert.strictEqual(statusOf(app, "favorites").get("last_success_at"), NOW.toISOString());
 	assert.strictEqual(gotifySent(hook).length, 0);
 });
+
+test("the error line of a failed favorites run carries the duration and the request count", () => {
+	const { app } = run({ http: () => respond(503, "busy") });
+	const errors = app.logs.filter(([level]) => level === "error");
+	assert.strictEqual(errors.length, 1);
+	assert.strictEqual(typeof errors[0][2].durationMs, "number");
+	assert.strictEqual(errors[0][2].requests, 1);
+	assert.strictEqual(errors[0][2].status, 503);
+	assert.strictEqual(errors[0][2].error, "MAL profile status 503");
+	assert.deepStrictEqual(infoLines(app), []);
+});

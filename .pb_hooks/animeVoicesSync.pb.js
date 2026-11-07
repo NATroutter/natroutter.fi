@@ -10,7 +10,7 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
 	const { loadAllSeries, pickDue, markKindFailed, markKindOk } = require(`${__hooks}/lib/schedule.js`)
 	const { readJson, readDate } = require(`${__hooks}/lib/records.js`)
-	const { countingHttp, logLine, summaryFields, countMissing } = require(`${__hooks}/lib/runLog.js`)
+	const { countingHttp, logLine, safeFields, summaryFields, countMissing } = require(`${__hooks}/lib/runLog.js`)
 
 	const startedAt = Date.now()
 	const counted = countingHttp($http)
@@ -116,7 +116,8 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 		return ""
 	}
 
-	// Counts for the run summary: characters with voices, distinct voice actors and the languages they speak
+	// Counts for the run summary: characters with voices, distinct voice actors and the languages they speak.
+	// An actor without an id or a language adds no "undefined" or empty key.
 	function describePage(animeId, title, page) {
 		let withVoices = 0
 		const actorIds = {}
@@ -124,8 +125,9 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 		for (const character of page.characters) {
 			if (character.voice_actors.length > 0) withVoices++
 			for (const actor of character.voice_actors) {
-				actorIds[String(actor.mal_id)] = true
-				languageSet[actor.language] = true
+				if (!actor) continue
+				if (actor.mal_id !== undefined && actor.mal_id !== null) actorIds[String(actor.mal_id)] = true
+				if (actor.language) languageSet[actor.language] = true
 			}
 		}
 		return {
@@ -216,7 +218,8 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 		}
 		updated++
 		updatedIds[record.id] = true
-		shows.push(describePage(animeId, title, page))
+		// The show is saved by now, so a throw here only costs the counts and never marks the show failed
+		shows.push(safeFields(() => describePage(animeId, title, page), { anime_id: animeId, title: title, result: "updated" }))
 		if (page.dubbed) dubbedIds.push(animeId)
 		return false
 	}

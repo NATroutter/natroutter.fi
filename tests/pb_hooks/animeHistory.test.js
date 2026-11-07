@@ -221,3 +221,37 @@ test("an out of range numeric entity is dropped instead of breaking the run", ()
 	assert.strictEqual(saved.length, 1);
 	assert.strictEqual(saved[0].get("data").data[0].entry.name, "Bad entity · ok");
 });
+
+test("the error and warning lines of a failed history run carry the duration and the request count", () => {
+	const failures = [
+		() => respond(503, ""),
+		() => {
+			throw new Error("dial tcp timeout");
+		},
+		() => respond(200, "<html><body>Too many requests</body></html>"),
+	];
+	for (const http of failures) {
+		const { app } = run({ http });
+		const lines = app.logs.filter(([level, message]) => level !== "info" && message.startsWith("[AnimeHistory]"));
+		assert.strictEqual(lines.length, 1);
+		assert.strictEqual(typeof lines[0][2].durationMs, "number");
+		assert.strictEqual(lines[0][2].requests, 1);
+		assert.deepStrictEqual(infoLines(app), []);
+	}
+});
+
+test("a feed that only reordered or lost entries is saved and logged as no new entries", () => {
+	const one = rssItem(1, "One", 3, "Sat, 07 Nov 2026 01:00:00 +0000");
+	const two = rssItem(2, "Two", 1, "Sat, 07 Nov 2026 02:00:00 +0000");
+	const { app } = run({ http: () => respond(200, rssWith(one + two)) });
+	for (const feed of [two + one, one]) {
+		app.logs.length = 0;
+		run({ app, http: () => respond(200, rssWith(feed)) });
+		const lines = infoLines(app);
+		assert.strictEqual(lines.length, 1);
+		assert.strictEqual(lines[0][1], "[AnimeHistory] no new entries");
+		assert.deepStrictEqual(lines[0][2].entries, []);
+		assert.strictEqual(lines[0][2].updated, 0);
+	}
+	assert.strictEqual(app.records("anime_history").length, 3);
+});
