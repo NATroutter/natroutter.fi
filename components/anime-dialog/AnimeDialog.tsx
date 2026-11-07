@@ -1,6 +1,6 @@
 "use client";
 
-import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
 	Dialog,
 	DialogContent,
@@ -10,18 +10,13 @@ import {
 	DialogTrigger,
 } from "@/components/ui/dialog";
 import { getWatchStatusStyle } from "@/lib/anime-format";
-import type {
-	AnimeAlternativeTitles,
-	AnimeCharacterData,
-	AnimeEntry,
-	AnimeRelationImagesResponse,
-} from "@/types/animeData";
+import type { AnimeAlternativeTitles, AnimeCharacterData, AnimeEntry } from "@/types/animeData";
 import { AnimeDialogCharacters } from "./AnimeDialogCharacters";
 import { AnimeDialogMobileImage } from "./AnimeDialogMobileImage";
 import { AnimeDialogRelations } from "./AnimeDialogRelations";
 import { AnimeDialogSidebar } from "./AnimeDialogSidebar";
 import { AnimeDialogTop } from "./AnimeDialogTop";
-import { getTrailerEmbedUrl } from "./utils";
+import { getYoutubeEmbedUrl } from "./utils";
 
 interface AnimeCardProps {
 	data: AnimeEntry;
@@ -72,12 +67,6 @@ type CharacterLoadState = {
 	loaded: boolean;
 };
 
-type RelationImagesState = {
-	itemsKey: string;
-	data: AnimeRelationImagesResponse["data"];
-	loaded: boolean;
-};
-
 export function AnimeDialog({ data, children, open: controlledOpen, onOpenChange }: AnimeCardProps) {
 	const [internalOpen, setInternalOpen] = useState(false);
 	const [trailerOpen, setTrailerOpen] = useState(false);
@@ -88,11 +77,6 @@ export function AnimeDialog({ data, children, open: controlledOpen, onOpenChange
 		failed: false,
 		loaded: false,
 	});
-	const [relationImagesState, setRelationImagesState] = useState<RelationImagesState>({
-		itemsKey: "",
-		data: {},
-		loaded: false,
-	});
 	const [shareUrl, setShareUrl] = useState("");
 	const [shareCopied, setShareCopied] = useState(false);
 	const [canRenderDeferredContent, setCanRenderDeferredContent] = useState(false);
@@ -100,38 +84,15 @@ export function AnimeDialog({ data, children, open: controlledOpen, onOpenChange
 	const animeUrlSyncTimeoutRef = useRef<number | undefined>(undefined);
 	const deferredContentTimeoutRef = useRef<number | undefined>(undefined);
 	const anime = data.node;
-	const jikanData = data.jikan_data;
+	const details = data.details;
 	const status = data.list_status;
 	const titles: AnimeAlternativeTitles = anime.alternative_titles;
 	const watchStatusStyle = getWatchStatusStyle(status.status);
-	const animeUrl = jikanData?.url ?? `https://myanimelist.net/anime/${anime.id}`;
-	const trailerPreviewUrl = getTrailerEmbedUrl(jikanData?.trailer?.embed_url);
-	const trailerPlayerUrl = getTrailerEmbedUrl(jikanData?.trailer?.embed_url, true);
-	const animeRelationEntries = useMemo(
-		() =>
-			(jikanData?.relations ?? [])
-				.filter((relation) => relation.entry.length > 0)
-				.flatMap((relation) =>
-					relation.entry.map((entry) => ({
-						relation: relation.relation,
-						entry,
-					})),
-				),
-		[jikanData?.relations],
-	);
-	const relationImageItemsKey = useMemo(
-		() =>
-			Array.from(
-				new Set(
-					animeRelationEntries
-						.filter(({ entry }) => ["anime", "manga"].includes(entry.type.toLowerCase()))
-						.map(({ entry }) => `${entry.type.toLowerCase()}:${entry.mal_id}`),
-				),
-			)
-				.sort()
-				.join(","),
-		[animeRelationEntries],
-	);
+	const animeUrl = `https://myanimelist.net/anime/${anime.id}`;
+	const airing = anime.status === "currently_airing";
+	const trailerPreviewUrl = getYoutubeEmbedUrl(details?.trailer_youtube_id);
+	const trailerPlayerUrl = getYoutubeEmbedUrl(details?.trailer_youtube_id, true);
+	const relations = details?.relations ?? [];
 	const open = controlledOpen ?? internalOpen;
 	const setOpen = onOpenChange ?? setInternalOpen;
 	const shouldRenderTrigger = controlledOpen === undefined;
@@ -139,9 +100,6 @@ export function AnimeDialog({ data, children, open: controlledOpen, onOpenChange
 	const characterData = characterLoadState.animeId === anime.id ? characterLoadState.data : undefined;
 	const characterLoadFailed = characterLoadState.animeId === anime.id && characterLoadState.failed;
 	const hasLoadedCharacters = characterLoadState.animeId === anime.id && characterLoadState.loaded;
-	const relationImages = relationImagesState.itemsKey === relationImageItemsKey ? relationImagesState.data : {};
-	const hasLoadedRelationImages =
-		relationImagesState.itemsKey === relationImageItemsKey ? relationImagesState.loaded : false;
 	const hasCharacterData = Array.isArray(characterData?.data) && characterData.data.length > 0;
 	const shouldShowCharacterLoading = !hasCharacterData && !hasLoadedCharacters && !characterLoadFailed;
 
@@ -251,60 +209,6 @@ export function AnimeDialog({ data, children, open: controlledOpen, onOpenChange
 		};
 	}, [anime.id, canRenderDeferredContent, characterData, characterLoadFailed, open]);
 
-	useEffect(() => {
-		if (!open || !canRenderDeferredContent || !relationImageItemsKey) {
-			if (!relationImageItemsKey) {
-				setRelationImagesState({
-					itemsKey: "",
-					data: {},
-					loaded: true,
-				});
-			}
-			return;
-		}
-
-		let cancelled = false;
-
-		async function loadRelationImages() {
-			try {
-				const response = await fetch(`/api/anime/relation-images?items=${relationImageItemsKey}`, {
-					credentials: "same-origin",
-					headers: {
-						accept: "application/json",
-					},
-				});
-
-				if (!response.ok) {
-					throw new Error(`Failed to load relation images (${response.status})`);
-				}
-
-				const payload = (await response.json()) as AnimeRelationImagesResponse;
-				if (!cancelled) {
-					setRelationImagesState({
-						itemsKey: relationImageItemsKey,
-						data: payload.data ?? {},
-						loaded: true,
-					});
-				}
-			} catch (err) {
-				if (!cancelled) {
-					console.error("Failed to load anime relation images:", err);
-					setRelationImagesState({
-						itemsKey: relationImageItemsKey,
-						data: {},
-						loaded: true,
-					});
-				}
-			}
-		}
-
-		loadRelationImages();
-
-		return () => {
-			cancelled = true;
-		};
-	}, [canRenderDeferredContent, open, relationImageItemsKey]);
-
 	const handleAnimeRelationClick = useCallback(async (event: MouseEvent<HTMLElement>, animeId: number, url: string) => {
 		if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
 			return;
@@ -404,7 +308,7 @@ export function AnimeDialog({ data, children, open: controlledOpen, onOpenChange
 									titles={titles}
 									status={status}
 									watchStatusStyle={watchStatusStyle}
-									jikanData={jikanData}
+									airing={airing}
 									dubbed={data.dubbed}
 									trailerOpen={trailerOpen}
 									trailerPreviewUrl={trailerPreviewUrl}
@@ -416,9 +320,7 @@ export function AnimeDialog({ data, children, open: controlledOpen, onOpenChange
 								{/*Bottom section*/}
 								<div className="grid min-w-0 w-full grid-cols-[minmax(0,1fr)] gap-4">
 									<AnimeDialogRelations
-										entries={animeRelationEntries}
-										relationImages={relationImages}
-										hasLoadedRelationImages={hasLoadedRelationImages}
+										entries={relations}
 										onAnimeRelationClick={handleAnimeRelationClick}
 									/>
 									<AnimeDialogCharacters

@@ -10,14 +10,14 @@ import {
 	DialogTrigger,
 } from "@/components/ui/dialog";
 import { formatAnimeWatchStatus } from "@/lib/anime-format";
-import type { AnimeAlternativeTitles, AnimeInfo, JikanAnimeFull, ListStatus } from "@/types/animeData";
+import type { AnimeAlternativeTitles, AnimeInfo, ListStatus } from "@/types/animeData";
 
 interface AnimeDialogTopProps {
 	anime: AnimeInfo;
 	titles: AnimeAlternativeTitles;
 	status: ListStatus;
 	watchStatusStyle: string;
-	jikanData?: JikanAnimeFull;
+	airing: boolean;
 	dubbed?: boolean;
 	trailerOpen: boolean;
 	trailerPreviewUrl?: string;
@@ -31,7 +31,7 @@ export const AnimeDialogTop = memo(function AnimeDialogTop({
 	titles,
 	status,
 	watchStatusStyle,
-	jikanData,
+	airing,
 	dubbed,
 	trailerOpen,
 	trailerPreviewUrl,
@@ -53,7 +53,7 @@ export const AnimeDialogTop = memo(function AnimeDialogTop({
 						<span className={`mt-2 w-fit shrink-0 rounded-sm px-2 py-1 text-xs font-semibold ${watchStatusStyle}`}>
 							{formatAnimeWatchStatus(status.status)}
 						</span>
-						{jikanData?.airing === true && (
+						{airing && (
 							<span className="mt-2 w-fit shrink-0 rounded-sm px-2 py-1 text-xs font-semibold bg-green-700/80">
 								Airing
 							</span>

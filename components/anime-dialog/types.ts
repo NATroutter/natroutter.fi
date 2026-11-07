@@ -1,6 +1,3 @@
-import type { JikanMalResource } from "@/types/animeData";
+import type { AnimeRelation } from "@/types/animeData";
 
-export interface AnimeRelationEntry {
-	relation: string;
-	entry: JikanMalResource;
-}
+export type AnimeRelationEntry = AnimeRelation;

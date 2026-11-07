@@ -205,7 +205,7 @@ export async function getHistory(): Promise<AnimeHistoryUpdate[]> {
 //*           ANIME DATA                *
 //***************************************
 const ANIME_SERIES_ENTRY_FIELDS =
-	"anime_id,data,list_status,list_status_synced_at,dubbed,jikan_data,jikan_data_fetched_at";
+	"anime_id,data,list_status,list_status_synced_at,dubbed,details,details_fetched_at";
 
 function buildAnimeEntry(record: AnimeSeriesRecord): AnimeEntry | undefined {
 	if (!record.data || !record.list_status) {
@@ -221,12 +221,12 @@ function buildAnimeEntry(record: AnimeSeriesRecord): AnimeEntry | undefined {
 		entry.dubbed = record.dubbed;
 	}
 
-	if (record.jikan_data) {
-		entry.jikan_data = record.jikan_data;
+	if (record.details) {
+		entry.details = record.details;
 	}
 
-	if (record.jikan_data_fetched_at) {
-		entry.jikan_data_fetched_at = record.jikan_data_fetched_at;
+	if (record.details_fetched_at) {
+		entry.details_fetched_at = record.details_fetched_at;
 	}
 
 	return entry;
@@ -282,7 +282,7 @@ export async function getAnimeSeriesCharacters(): Promise<AnimeSeriesRecord[]> {
 		return await pb.collection("anime_series").getFullList<AnimeSeriesRecord>({
 			expand: "characters",
 			fields:
-				"anime_id,characters,character_meta,fetched_at,expand.characters.id,expand.characters.character_id,expand.characters.data",
+				"anime_id,characters,character_meta,expand.characters.id,expand.characters.character_id,expand.characters.data",
 		});
 	} catch (err) {
 		await handlePocketBaseError(err, "Failed to fetch data for AnimeSeriesCharacters");
