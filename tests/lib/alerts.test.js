@@ -36,6 +36,19 @@ function savedStatus(app, kind) {
 	return app.records("sync_status").find((r) => r.get("kind") === kind);
 }
 
+test("loadStatus does not create a record when the lookup fails for another reason", () => {
+	const { alerts, app } = setup();
+	app.findFirstRecordByFilter = () => {
+		throw new Error("invalid filter field kind");
+	};
+	assert.doesNotThrow(() => alerts.success("list"));
+	assert.doesNotThrow(() => alerts.failure("list", "boom"));
+	assert.strictEqual(app.records("sync_status").length, 0);
+	const warnings = app.logs.filter(([level]) => level === "warn").map(([, message]) => message);
+	assert.strictEqual(warnings.length, 2);
+	assert.match(warnings[0], /invalid filter field kind/);
+});
+
 test("alerts after the third failure only", () => {
 	const { alerts, calls, app } = setup();
 	alerts.failure("details", "MAL API status 500");

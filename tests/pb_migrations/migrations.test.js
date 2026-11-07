@@ -1,7 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert");
 const path = require("node:path");
-const { loadMigration, createSchemaApp } = require("../helpers/migrationHarness");
+const vm = require("node:vm");
+const { loadMigration, createSchemaApp, createMigrationContext } = require("../helpers/migrationHarness");
 
 const MIGRATIONS = path.join(__dirname, "..", "..", ".pb_migrations");
 
@@ -60,17 +61,9 @@ test("1794009700 adds the sync fields and sync_status collection", () => {
 	assert.deepStrictEqual(app.saved, ["anime_series", "anime_characters", "sync_status"]);
 	const status = app.findCollectionByNameOrId("sync_status");
 	assert.strictEqual(status.type, "base");
-	assert.deepStrictEqual(JSON.parse(JSON.stringify(status.indexes)), ["CREATE UNIQUE INDEX idx_sync_status_kind ON sync_status (kind)"]);
-	const statusField = (name) => status.fields.getByName(name);
-	assert.strictEqual(statusField("kind").type, "text");
-	assert.strictEqual(statusField("kind").required, true);
-	assert.strictEqual(statusField("last_success_at").type, "date");
-	assert.strictEqual(statusField("last_failure_at").type, "date");
-	assert.strictEqual(statusField("last_error").type, "text");
-	assert.strictEqual(statusField("last_error").max, 2000);
-	assert.strictEqual(statusField("consecutive_failures").type, "number");
-	assert.strictEqual(statusField("alerting").type, "bool");
-	assert.strictEqual(statusField("last_alert_at").type, "date");
+	// The constructor cannot carry fields or indexes, 1794009750 adds them
+	assert.deepStrictEqual(status.fields.list, []);
+	assert.deepStrictEqual(JSON.parse(JSON.stringify(status.indexes)), []);
 	for (const rule of ["listRule", "viewRule", "createRule", "updateRule", "deleteRule"]) {
 		assert.strictEqual(status[rule] === undefined || status[rule] === null, true, rule);
 	}
@@ -80,4 +73,70 @@ test("1794009700 adds the sync fields and sync_status collection", () => {
 	assert.deepStrictEqual(names("anime_series"), ["anime_id"]);
 	assert.deepStrictEqual(names("anime_characters"), ["character_id"]);
 	assert.throws(() => app.findCollectionByNameOrId("sync_status"));
+});
+
+const STATUS_INDEX = "CREATE UNIQUE INDEX idx_sync_status_kind ON sync_status (kind)";
+
+test("1794009750 adds the sync_status fields and index", () => {
+	const migration = loadMigration(path.join(MIGRATIONS, "1794009750_sync_status_fields.js"));
+	// What production has now: sync_status with only an id, plus two empty rows
+	const app = createSchemaApp({ sync_status: [] }, { sync_status: [{ id: "a" }, { id: "b" }] });
+	const status = () => app.findCollectionByNameOrId("sync_status");
+
+	migration.up(app);
+
+	const field = (name) => status().fields.getByName(name);
+	assert.strictEqual(field("kind").type, "text");
+	assert.strictEqual(field("kind").required, true);
+	assert.strictEqual(field("last_success_at").type, "date");
+	assert.strictEqual(field("last_failure_at").type, "date");
+	assert.strictEqual(field("last_error").type, "text");
+	assert.strictEqual(field("last_error").max, 2000);
+	assert.strictEqual(field("consecutive_failures").type, "number");
+	assert.strictEqual(field("alerting").type, "bool");
+	assert.strictEqual(field("last_alert_at").type, "date");
+	assert.strictEqual(status().fields.list.length, 7);
+	assert.deepStrictEqual(JSON.parse(JSON.stringify(status().indexes)), [STATUS_INDEX]);
+	assert.strictEqual(app.records("sync_status").length, 0);
+
+	migration.down(app);
+
+	assert.deepStrictEqual(status().fields.list, []);
+	assert.deepStrictEqual(JSON.parse(JSON.stringify(status().indexes)), []);
+});
+
+test("1794009750 skips fields that already exist", () => {
+	const migration = loadMigration(path.join(MIGRATIONS, "1794009750_sync_status_fields.js"));
+	const app = createSchemaApp({ sync_status: [{ name: "kind", type: "text", required: true }] });
+
+	migration.up(app);
+
+	const names = app.findCollectionByNameOrId("sync_status").fields.list.map((field) => field.name);
+	assert.strictEqual(names.filter((name) => name === "kind").length, 1);
+	assert.strictEqual(names.length, 7);
+});
+
+test("1794009700 then 1794009750 leave sync_status complete on a fresh database", () => {
+	const app = createSchemaApp({
+		anime_series: [{ name: "anime_id", type: "number", required: true }],
+		anime_characters: [{ name: "character_id", type: "number", required: true }],
+	});
+	loadMigration(path.join(MIGRATIONS, "1794009700_anime_sync_fields.js")).up(app);
+	loadMigration(path.join(MIGRATIONS, "1794009750_sync_status_fields.js")).up(app);
+
+	const status = app.findCollectionByNameOrId("sync_status");
+	assert.deepStrictEqual(
+		status.fields.list.map((field) => field.name),
+		["kind", "last_success_at", "last_failure_at", "last_error", "consecutive_failures", "alerting", "last_alert_at"],
+	);
+	assert.deepStrictEqual(JSON.parse(JSON.stringify(status.indexes)), [STATUS_INDEX]);
+});
+
+test("collection constructor rejects field instances", () => {
+	const context = createMigrationContext();
+	assert.throws(
+		() => vm.runInContext('new Collection({ name: "x", fields: [new TextField({ name: "a" })] })', context),
+		/field instances.*dropped.*fields\.add/is,
+	);
+	assert.doesNotThrow(() => vm.runInContext('new Collection({ type: "base", name: "x" })', context));
 });

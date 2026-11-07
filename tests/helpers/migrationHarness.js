@@ -2,43 +2,72 @@
 const fs = require("node:fs");
 const vm = require("node:vm");
 
-function loadMigration(file) {
-	let up = null;
-	let down = null;
+const INSTANCE_ERROR =
+	"Field instances inside the Collection constructor are silently dropped by PocketBase. " +
+	"Create the collection without fields and use collection.fields.add(new XField({...})) instead.";
+
+// The context a migration file runs in. `migrate` registration is handled by loadMigration.
+function createMigrationContext(hooks) {
 	const fieldType = (type) =>
 		function Field(options) {
-			return { type, ...options };
+			const field = { type, ...options };
+			// Marks a real field instance, the way the JSVM tells instances from plain objects
+			Object.defineProperty(field, "__instance", { value: true, enumerable: false });
+			return field;
 		};
 	const context = {
 		migrate(upFn, downFn) {
-			up = upFn;
-			down = downFn;
+			if (hooks) hooks(upFn, downFn);
 		},
-		Collection: fieldType("collection"),
+		Collection: function Collection(options) {
+			for (const field of (options && options.fields) || []) {
+				if (!field || typeof field !== "object" || field.__instance || !("type" in field)) {
+					throw new Error(INSTANCE_ERROR);
+				}
+			}
+			return { type: "base", ...options };
+		},
 		JSONField: fieldType("json"),
 		DateField: fieldType("date"),
 		TextField: fieldType("text"),
 		NumberField: fieldType("number"),
 		BoolField: fieldType("bool"),
 	};
-	vm.createContext(context);
+	return vm.createContext(context);
+}
+
+function loadMigration(file) {
+	let up = null;
+	let down = null;
+	const context = createMigrationContext((upFn, downFn) => {
+		up = upFn;
+		down = downFn;
+	});
 	vm.runInContext(fs.readFileSync(file, "utf8"), context, { filename: file });
 	if (!up || !down) throw new Error("migration did not call migrate(up, down): " + file);
 	return { up, down };
 }
 
 // collections: { collectionName: [field objects] }
-function createSchemaApp(collections) {
+// records: { collectionName: [row objects] }, rows that truncateCollection removes
+function createSchemaApp(collections, records) {
 	const store = new Map();
 	for (const [name, fields] of Object.entries(collections || {})) {
 		store.set(name, { name, fieldList: fields.map((field) => ({ ...field })), indexes: [] });
 	}
+	const rows = new Map();
+	for (const [name, list] of Object.entries(records || {})) rows.set(name, list.map((row) => ({ ...row })));
 	const saved = [];
 
 	const wrap = (entry) => ({
 		...entry,
 		name: entry.name,
-		indexes: entry.indexes,
+		get indexes() {
+			return entry.indexes;
+		},
+		set indexes(value) {
+			entry.indexes = value;
+		},
 		fields: {
 			getByName(fieldName) {
 				return entry.fieldList.find((field) => field.name === fieldName) || null;
@@ -79,7 +108,14 @@ function createSchemaApp(collections) {
 		delete(collection) {
 			store.delete(collection.name);
 		},
+		// Mirrors PocketBase's app.truncateCollection(collection): removes every record
+		truncateCollection(collection) {
+			rows.set(collection.name, []);
+		},
+		records(name) {
+			return rows.get(name) || [];
+		},
 	};
 }
 
-module.exports = { loadMigration, createSchemaApp };
+module.exports = { loadMigration, createSchemaApp, createMigrationContext };

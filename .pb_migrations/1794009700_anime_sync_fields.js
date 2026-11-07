@@ -18,20 +18,8 @@ migrate(
 		app.save(characters);
 
 		app.save(
-			new Collection({
-				type: "base",
-				name: "sync_status",
-				fields: [
-					new TextField({ name: "kind", required: true }),
-					new DateField({ name: "last_success_at" }),
-					new DateField({ name: "last_failure_at" }),
-					new TextField({ name: "last_error", max: 2000 }),
-					new NumberField({ name: "consecutive_failures" }),
-					new BoolField({ name: "alerting" }),
-					new DateField({ name: "last_alert_at" }),
-				],
-				indexes: ["CREATE UNIQUE INDEX idx_sync_status_kind ON sync_status (kind)"],
-			}),
+			// Fields and the index are added by 1794009750 because the constructor drops them
+			new Collection({ type: "base", name: "sync_status" }),
 		);
 	},
 	(app) => {

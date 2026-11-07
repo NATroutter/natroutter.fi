@@ -56,6 +56,11 @@ function loadStatus(deps, kind) {
 	try {
 		return deps.app.findFirstRecordByFilter("sync_status", "kind = {:kind}", { kind: kind });
 	} catch (err) {
+		const message = String(err && err.message ? err.message : err);
+		if (message.indexOf("no rows in result set") === -1) {
+			warn(deps, "[Alerts] Could not load the sync_status record for " + kind + ", status not updated: " + message);
+			return null;
+		}
 		const record = deps.newRecord("sync_status");
 		record.set("kind", kind);
 		record.set("consecutive_failures", 0);
@@ -79,6 +84,7 @@ function createAlerts(deps, now) {
 	function failure(kind, message, options) {
 		const immediate = !!(options && options.immediate);
 		const record = loadStatus(deps, kind);
+		if (record === null) return;
 		const failures = (Number(record.get("consecutive_failures")) || 0) + 1;
 		const error = String(message).slice(0, MAX_ERROR_LENGTH);
 		record.set("consecutive_failures", failures);
@@ -107,6 +113,7 @@ function createAlerts(deps, now) {
 
 	function success(kind) {
 		const record = loadStatus(deps, kind);
+		if (record === null) return;
 		const failures = Number(record.get("consecutive_failures")) || 0;
 		const wasAlerting = record.get("alerting") === true;
 		if (wasAlerting) {
