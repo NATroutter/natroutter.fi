@@ -1,30 +1,38 @@
 // Saves a snapshot of recently watched anime episodes.
-// The source is the MyAnimeList "recently watched episodes" RSS feed, so this job does not depend on the Jikan API.
+// The source is the MyAnimeList "recently watched episodes" RSS feed.
 // The feed only holds the latest 50 episode updates, so the job runs every 6 hours to avoid gaps on binge days.
-// The saved data keeps the Jikan /users/{username}/history shape, because lib/database.ts (getHistory) reads that shape
+// The saved data keeps the { data: [{ entry, increment, date }] } shape, because lib/database.ts (getHistory) reads that shape
 // and merges all snapshots by MAL id + episode number.
 cronAdd("Update Anime History", "0 */6 * * *", () => {
 	const RSS_URL = "https://myanimelist.net/rss.php?type=rwe&u=NATroutter"
 	const MONTHS = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 }
-	const log = $app.logger()
+	const { requestText } = require(`${__hooks}/lib/request.js`)
+	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
+	const { readJson } = require(`${__hooks}/lib/records.js`)
+
+	const deps = {
+		app: $app,
+		http: $http,
+		env: (name) => $os.getenv(name),
+		log: $app.logger(),
+		newRecord: (collectionName) => new Record($app.findCollectionByNameOrId(collectionName)),
+		sleep: sleep,
+		bodyText: (res) => toString(res.body),
+	}
+	const log = deps.log
+	const alerts = createAlerts(deps, new Date())
 
 	log.info("[AnimeHistory] Checking for new anime history data...")
 
-	let res
-	try {
-		res = $http.send({
-			url:     RSS_URL,
-			method:  "GET",
-			headers: {"user-agent": "Mozilla/5.0 (compatible; natroutter.fi anime history sync)"},
-			timeout: 30, // in seconds
-		})
-	} catch (err) {
-		log.error("[AnimeHistory] RSS request failed - keeping cached data: " + err)
-		return
-	}
-
-	if (res.statusCode != 200) {
-		log.error("[AnimeHistory] RSS request failed with status code: " + res.statusCode + " - keeping cached data")
+	const res = requestText(deps, RSS_URL, { timeout: 30 })
+	if (!res.ok) {
+		if (res.status === 0) {
+			log.error("[AnimeHistory] RSS request failed - keeping cached data: " + res.error)
+			alerts.failure("history", "MAL RSS request failed: " + res.error)
+		} else {
+			log.error("[AnimeHistory] RSS request failed with status code: " + res.status + " - keeping cached data")
+			alerts.failure("history", "MAL RSS status " + res.status)
+		}
 		return
 	}
 
@@ -53,7 +61,7 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 		return localMs - offsetMinutes * 60000
 	}
 
-	const body = toString(res.body)
+	const body = res.text
 	const now = Date.now()
 	const entries = []
 	let unreadable = 0
@@ -95,6 +103,7 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 	// MAL sometimes answers with an error page instead of the feed, don't save an empty snapshot from that
 	if (entries.length === 0) {
 		log.warn("[AnimeHistory] RSS feed has no watched episodes - keeping cached data")
+		alerts.failure("history", "MAL RSS feed has no watched episodes")
 		return
 	}
 
@@ -124,11 +133,12 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 			return obj;
 		};
 
-		const normalizedDbData = JSON.stringify(sortKeys(JSON.parse(latest.getString("data"))));
+		const normalizedDbData = JSON.stringify(sortKeys(readJson(latest, "data", null)));
 		const normalizedApiData = JSON.stringify(sortKeys(apiData));
 
 		if (normalizedDbData === normalizedApiData) {
 			log.info("[AnimeHistory] No new anime history found - database is up to date")
+			alerts.success("history")
 			return
 		}
 	}
@@ -140,4 +150,5 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 	$app.save(record)
 
 	log.info("[AnimeHistory] New anime history saved successfully!")
+	alerts.success("history")
 })

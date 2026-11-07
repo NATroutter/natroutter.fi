@@ -102,6 +102,35 @@ test("does not save on non-200 status", () => {
 	assert.ok(app.logs.some(([level, message]) => level === "error" && /503/.test(message)));
 });
 
+const statusOf = (app, kind) => app.records("sync_status").find((r) => r.get("kind") === kind);
+
+test("reports history success even when nothing changed", () => {
+	const first = run();
+	assert.strictEqual(statusOf(first.app, "history").get("last_success_at"), NOW.toISOString());
+	const second = run({ app: first.app });
+	assert.strictEqual(second.app.records("anime_history").length, 1);
+	assert.strictEqual(statusOf(second.app, "history").get("last_success_at"), NOW.toISOString());
+	assert.strictEqual(statusOf(second.app, "history").get("consecutive_failures"), 0);
+});
+
+test("reports history failures", () => {
+	const status503 = run({ http: () => respond(503, "") });
+	assert.strictEqual(statusOf(status503.app, "history").get("consecutive_failures"), 1);
+	const thrown = run({
+		http: () => {
+			throw new Error("dial tcp timeout");
+		},
+	});
+	assert.strictEqual(statusOf(thrown.app, "history").get("consecutive_failures"), 1);
+	const empty = run({ http: () => respond(200, "<html></html>") });
+	assert.strictEqual(statusOf(empty.app, "history").get("consecutive_failures"), 1);
+});
+
+test("sends the browser user agent", () => {
+	const { hook } = run();
+	assert.match(hook.httpCalls[0].headers["user-agent"], /Chrome\/130/);
+});
+
 test("does not save an empty snapshot when RSS has no items", () => {
 	const { app } = run({ http: () => respond(200, "<html><body>Too many requests</body></html>") });
 	assert.strictEqual(app.records("anime_history").length, 0);

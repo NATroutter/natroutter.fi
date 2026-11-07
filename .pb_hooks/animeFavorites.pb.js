@@ -1,73 +1,79 @@
+// Keeps the favorite anime and characters from the public MAL profile page.
+// The stored record keeps the { data: { anime, characters } } shape that lib/database.ts (getFavorites) reads.
 cronAdd("Update Anime Favorites", "0 * * * *", () => {
-	$app.logger().info("[AnimeFavorites] Checking for anime favorites changes...")
+	const { MAL_WEB_BASE, MAL_USERNAME } = require(`${__hooks}/lib/config.js`)
+	const { parseProfileFavorites } = require(`${__hooks}/lib/malHtml.js`)
+	const { requestText } = require(`${__hooks}/lib/request.js`)
+	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
+	const { readJson } = require(`${__hooks}/lib/records.js`)
 
-	let res
-	try {
-		res = $http.send({
-			url:     "https://api.jikan.moe/v4/users/NATroutter/favorites",
-			method:  "GET",
-			headers: {"content-type": "application/json"},
-			timeout: 120, // in seconds
-		})
-	} catch (err) {
-		$app.logger().error("[AnimeFavorites] API request failed - keeping cached data: " + err)
+	const deps = {
+		app: $app,
+		http: $http,
+		env: (name) => $os.getenv(name),
+		log: $app.logger(),
+		newRecord: (collectionName) => new Record($app.findCollectionByNameOrId(collectionName)),
+		sleep: sleep,
+		bodyText: (res) => toString(res.body),
+	}
+
+	const now = new Date()
+	const alerts = createAlerts(deps, now)
+
+	deps.log.info("[AnimeFavorites] Checking for anime favorites changes...")
+
+	function fail(message, options) {
+		deps.log.error("[AnimeFavorites] " + message + " - keeping cached data")
+		alerts.failure("favorites", message, options)
+	}
+
+	const res = requestText(deps, MAL_WEB_BASE + "/profile/" + MAL_USERNAME, { timeout: 30 })
+	if (!res.ok) {
+		const blocked = res.status === 403 || res.status === 429
+		fail(res.status === 0 ? "MAL profile request failed: " + res.error : "MAL profile status " + res.status, { immediate: blocked })
 		return
 	}
 
-	if (res.statusCode != 200) {
-		$app.logger().error("[AnimeFavorites] API request failed with status code: " + res.statusCode + " - keeping cached data")
-		return
-	}
-
-	const apiData = res.json
-	if (apiData == undefined || apiData.data == undefined || !Array.isArray(apiData.data.anime) || !Array.isArray(apiData.data.characters)) {
-		$app.logger().error("[AnimeFavorites] API request failed - invalid data received from Jikan API endpoint")
-		return
-	}
-
-	// Jikan sometimes returns empty lists when scraping MAL fails, don't wipe the cache with that
-	if (apiData.data.anime.length === 0 && apiData.data.characters.length === 0) {
-		$app.logger().warn("[AnimeFavorites] API returned empty favorites - keeping cached data")
+	const parsed = parseProfileFavorites(res.text)
+	if (parsed === null) {
+		fail("MAL profile page has no favorites sections, the page layout may have changed", { immediate: true })
 		return
 	}
 
 	// Only one record is kept, it is updated in place when the data changes
-	let record = $app.findRecordsByFilter(
-		"anime_favorites",                            // collection
-		"",                                           // filter
-		"-updated",                                   // sort
-		1,                                            // limit
-		0,                                            // offset
-	)[0]
+	let record = deps.app.findRecordsByFilter("anime_favorites", "", "-updated", 1, 0)[0]
+	const apiData = { data: parsed }
 
 	if (record !== undefined) {
 		// Normalize both objects with sorted keys (recursively)
 		const sortKeys = (obj) => {
 			if (Array.isArray(obj)) {
-				return obj.map(sortKeys);
+				return obj.map(sortKeys)
 			}
-			if (obj !== null && typeof obj === 'object') {
+			if (obj !== null && typeof obj === "object") {
 				return Object.keys(obj).sort().reduce((result, key) => {
-					result[key] = sortKeys(obj[key]);
-					return result;
-				}, {});
+					result[key] = sortKeys(obj[key])
+					return result
+				}, {})
 			}
-			return obj;
-		};
+			return obj
+		}
 
-		const normalizedDbData = JSON.stringify(sortKeys(JSON.parse(record.getString("data"))));
-		const normalizedApiData = JSON.stringify(sortKeys(apiData));
+		const normalizedDbData = JSON.stringify(sortKeys(readJson(record, "data", null)))
+		const normalizedNewData = JSON.stringify(sortKeys(apiData))
 
-		if (normalizedDbData === normalizedApiData) {
-			$app.logger().info("[AnimeFavorites] No changes found - database is up to date")
+		if (normalizedDbData === normalizedNewData) {
+			deps.log.info("[AnimeFavorites] No changes found - database is up to date")
+			alerts.success("favorites")
 			return
 		}
 	} else {
-		record = new Record($app.findCollectionByNameOrId("anime_favorites"))
+		record = deps.newRecord("anime_favorites")
 	}
 
-	$app.logger().info("[AnimeFavorites] Anime favorites changed - saving to database...")
+	deps.log.info("[AnimeFavorites] Anime favorites changed - saving to database...")
 	record.set("data", apiData)
-	$app.save(record)
-	$app.logger().info("[AnimeFavorites] Anime favorites saved successfully!")
+	deps.app.save(record)
+	deps.log.info("[AnimeFavorites] Anime favorites saved successfully!")
+	alerts.success("favorites")
 })
