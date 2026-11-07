@@ -44,7 +44,8 @@ function loadHook(hookFile, { app, http, env, now }) {
 		$app: app,
 		$http: {
 			send(opts) {
-				httpCalls.push(opts);
+				// A JSON copy lives in the test realm, so deepStrictEqual against literals works
+				httpCalls.push(JSON.parse(JSON.stringify(opts)));
 				return http(opts);
 			},
 		},
