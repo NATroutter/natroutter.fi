@@ -42,7 +42,7 @@ cronAdd("Update Anime Favorites", "0 * * * *", () => {
 		return result
 	}
 
-	const summarize = (message, saved, previous, current) => {
+	const summarize = (message, saved, failedRun, previous, current) => {
 		logLine(
 			deps.log,
 			"info",
@@ -51,7 +51,7 @@ cronAdd("Update Anime Favorites", "0 * * * *", () => {
 				counted.stats,
 				Date.now() - startedAt,
 				saved ? 1 : 0,
-				0,
+				failedRun ? 1 : 0,
 				{
 					anime_added: onlyIn(listOf(current, "anime"), listOf(previous, "anime"), "anime"),
 					anime_removed: onlyIn(listOf(previous, "anime"), listOf(current, "anime"), "anime"),
@@ -79,7 +79,7 @@ cronAdd("Update Anime Favorites", "0 * * * *", () => {
 	}
 
 	// A page that parses to nothing is a broken fetch, don't wipe the cached favorites with it
-	if (parsed.anime.length === 0 && parsed.characters.length === 0) {
+	if (parsed.anime !== null && parsed.characters !== null && parsed.anime.length === 0 && parsed.characters.length === 0) {
 		fail("MAL profile page has no favorite entries", res.status)
 		return
 	}
@@ -87,7 +87,28 @@ cronAdd("Update Anime Favorites", "0 * * * *", () => {
 	// Only one record is kept, it is updated in place when the data changes
 	let record = deps.app.findRecordsByFilter("anime_favorites", "", "-updated", 1, 0)[0]
 	let isNewRecord = false
-	const apiData = { data: parsed }
+	const cached = record === undefined ? null : readJson(record, "data", null)
+
+	// A missing section, or an empty one while the cache has entries, most likely means MAL changed that part of the
+	// page. That list keeps its cached entries and the run alerts at once, the other list is still updated.
+	const labels = { anime: "anime favorites", characters: "character favorites" }
+	const reasons = []
+	const lists = {}
+	for (const kind of ["anime", "characters"]) {
+		const cachedList = listOf(cached, kind)
+		if (parsed[kind] === null) {
+			reasons.push("no " + labels[kind] + " section (the page layout may have changed)")
+			lists[kind] = cachedList
+		} else if (parsed[kind].length === 0 && cachedList.length > 0) {
+			reasons.push("an empty " + labels[kind] + " section while " + cachedList.length + " are cached")
+			lists[kind] = cachedList
+		} else {
+			lists[kind] = parsed[kind]
+		}
+	}
+	const failedRun = reasons.length > 0
+	if (failedRun) fail("MAL profile has " + reasons.join(" and "), res.status, { immediate: true })
+	const apiData = { data: { anime: lists.anime, characters: lists.characters } }
 
 	if (record !== undefined) {
 		// Normalize both objects with sorted keys (recursively)
@@ -104,12 +125,12 @@ cronAdd("Update Anime Favorites", "0 * * * *", () => {
 			return obj
 		}
 
-		const normalizedDbData = JSON.stringify(sortKeys(readJson(record, "data", null)))
+		const normalizedDbData = JSON.stringify(sortKeys(cached))
 		const normalizedNewData = JSON.stringify(sortKeys(apiData))
 
 		if (normalizedDbData === normalizedNewData) {
-			alerts.success("favorites")
-			summarize("[AnimeFavorites] no changes", false, apiData, apiData)
+			if (!failedRun) alerts.success("favorites")
+			summarize("[AnimeFavorites] no changes", false, failedRun, apiData, apiData)
 			return
 		}
 	} else {
@@ -117,13 +138,14 @@ cronAdd("Update Anime Favorites", "0 * * * *", () => {
 		isNewRecord = true
 	}
 
-	const previous = isNewRecord ? null : readJson(record, "data", null)
+	const previous = isNewRecord ? null : cached
 	record.set("data", apiData)
 	deps.app.save(record)
-	alerts.success("favorites")
+	if (!failedRun) alerts.success("favorites")
 	summarize(
-		`[AnimeFavorites] saved ${parsed.anime.length} anime and ${parsed.characters.length} characters`,
+		`[AnimeFavorites] saved ${lists.anime.length} anime and ${lists.characters.length} characters`,
 		true,
+		failedRun,
 		previous,
 		apiData,
 	)

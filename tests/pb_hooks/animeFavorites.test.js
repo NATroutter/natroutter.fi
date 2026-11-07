@@ -211,3 +211,99 @@ test("only calls myanimelist.net", () => {
 	assert.ok(hook.httpCalls.length > 0);
 	for (const call of hook.httpCalls) assert.ok(call.url.startsWith("https://myanimelist.net/"), call.url);
 });
+
+const { parseProfileFavorites } = require("../../.pb_hooks/lib/malHtml.js");
+
+const profile = parseProfileFavorites(PROFILE);
+const copy = (value) => JSON.parse(JSON.stringify(value));
+// The profile with every anime favorite removed, the anime section itself is still there
+const animeStart = PROFILE.indexOf('id="anime_favorites"');
+const characterStart = PROFILE.indexOf('id="character_favorites"');
+const emptyAnimeSection =
+	PROFILE.slice(0, animeStart) +
+	PROFILE.slice(animeStart, characterStart).replace(/<li\b[\s\S]*?<\/li>/g, "") +
+	PROFILE.slice(characterStart);
+
+function cachedApp(data) {
+	return createFakeApp({ collections: { anime_favorites: [{ id: "fav1", data: { data } }] } });
+}
+
+const gotifySent = (hook) => hook.httpCalls.filter((c) => c.url === "https://gotify.test/message");
+
+test("a renamed anime section keeps the cached anime, saves the parsed characters and alerts at once", () => {
+	assert.strictEqual(profile.anime.length, 8);
+	const app = cachedApp({ anime: profile.anime, characters: [{ mal_id: 888, name: "Gone character" }] });
+	const renamed = PROFILE.replace('id="anime_favorites"', 'id="anime_favs"');
+	const { hook } = run({ app, env: GOTIFY, http: gotifyOr(() => respond(200, renamed)) });
+	const saved = app.records("anime_favorites");
+	assert.strictEqual(saved.length, 1);
+	assert.deepStrictEqual(copy(saved[0].get("data")), {
+		data: { anime: profile.anime, characters: profile.characters },
+	});
+	const message = "MAL profile has no anime favorites section (the page layout may have changed)";
+	const status = statusOf(app, "favorites");
+	assert.strictEqual(status.get("consecutive_failures"), 1);
+	assert.strictEqual(status.get("alerting"), true);
+	assert.strictEqual(status.get("last_success_at"), undefined);
+	assert.strictEqual(status.get("last_error"), message);
+	assert.strictEqual(gotifySent(hook).length, 1);
+	const errors = app.logs.filter(([level]) => level === "error");
+	assert.strictEqual(errors.length, 1);
+	assert.strictEqual(errors[0][2].error, message);
+	assert.strictEqual(errors[0][2].status, 200);
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	assert.strictEqual(lines[0][1], "[AnimeFavorites] saved 8 anime and 4 characters");
+	assert.strictEqual(lines[0][2].updated, 1);
+	assert.strictEqual(lines[0][2].failed, 1);
+	assert.deepStrictEqual(lines[0][2].anime_added, []);
+	assert.deepStrictEqual(lines[0][2].anime_removed, []);
+	assert.deepStrictEqual(lines[0][2].characters_removed, [{ id: 888, name: "Gone character" }]);
+});
+
+test("an empty anime section keeps the 8 cached anime and alerts at once", () => {
+	const cached = { anime: profile.anime, characters: profile.characters };
+	const app = cachedApp(cached);
+	let saves = 0;
+	const originalSave = app.save;
+	app.save = (r) => {
+		if (r.collectionName === "anime_favorites") saves++;
+		return originalSave.call(app, r);
+	};
+	const { hook } = run({ app, env: GOTIFY, http: gotifyOr(() => respond(200, emptyAnimeSection)) });
+	assert.strictEqual(saves, 0);
+	assert.deepStrictEqual(copy(app.records("anime_favorites")[0].get("data")), { data: cached });
+	const status = statusOf(app, "favorites");
+	assert.strictEqual(status.get("alerting"), true);
+	assert.strictEqual(status.get("last_success_at"), undefined);
+	assert.strictEqual(status.get("last_error"), "MAL profile has an empty anime favorites section while 8 are cached");
+	assert.strictEqual(gotifySent(hook).length, 1);
+	const lines = infoLines(app);
+	assert.strictEqual(lines.length, 1);
+	assert.strictEqual(lines[0][1], "[AnimeFavorites] no changes");
+	assert.strictEqual(lines[0][2].failed, 1);
+});
+
+test("both sections changed name the two kept lists in one alert", () => {
+	const app = cachedApp({ anime: profile.anime, characters: profile.characters });
+	const page = emptyAnimeSection.replace('id="character_favorites"', 'id="character_favs"');
+	const { hook } = run({ app, env: GOTIFY, http: gotifyOr(() => respond(200, page)) });
+	assert.strictEqual(
+		statusOf(app, "favorites").get("last_error"),
+		"MAL profile has an empty anime favorites section while 8 are cached and no character favorites section (the page layout may have changed)",
+	);
+	assert.strictEqual(statusOf(app, "favorites").get("consecutive_failures"), 1);
+	assert.strictEqual(gotifySent(hook).length, 1);
+	assert.deepStrictEqual(copy(app.records("anime_favorites")[0].get("data")), {
+		data: { anime: profile.anime, characters: profile.characters },
+	});
+});
+
+test("a first run with an empty anime section saves the empty list", () => {
+	const { app, hook } = run({ env: GOTIFY, http: gotifyOr(() => respond(200, emptyAnimeSection)) });
+	const saved = app.records("anime_favorites");
+	assert.strictEqual(saved.length, 1);
+	assert.deepStrictEqual(copy(saved[0].get("data")), { data: { anime: [], characters: profile.characters } });
+	assert.strictEqual(statusOf(app, "favorites").get("last_success_at"), NOW.toISOString());
+	assert.strictEqual(gotifySent(hook).length, 0);
+});

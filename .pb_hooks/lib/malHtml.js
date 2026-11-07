@@ -137,14 +137,18 @@ function parseCharacterFavorites(section) {
 	return characters
 }
 
+// Each list is null when its section marker is missing, so the caller can tell a changed layout from an empty list.
+// Returns null when both markers are missing.
 function parseProfileFavorites(html) {
 	const page = String(html)
 	const hasAnime = page.indexOf('id="anime_favorites"') !== -1
 	const hasCharacters = page.indexOf('id="character_favorites"') !== -1
 	if (!hasAnime && !hasCharacters) return null
 	return {
-		anime: parseAnimeFavorites(sectionHtml(page, "anime_favorites", "character_favorites")),
-		characters: parseCharacterFavorites(sectionHtml(page, "character_favorites", "anime_favorites")),
+		anime: hasAnime ? parseAnimeFavorites(sectionHtml(page, "anime_favorites", "character_favorites")) : null,
+		characters: hasCharacters
+			? parseCharacterFavorites(sectionHtml(page, "character_favorites", "anime_favorites"))
+			: null,
 	}
 }
 

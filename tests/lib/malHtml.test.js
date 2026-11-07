@@ -106,3 +106,13 @@ test("parseProfileFavorites reads character favorites", () => {
 test("parseProfileFavorites returns null for a page without favorites sections", () => {
 	assert.equal(parseProfileFavorites("<html><body>Too Many Requests</body></html>"), null)
 })
+
+test("parseProfileFavorites reports a missing section as null and still reads the other one", () => {
+	const full = parseProfileFavorites(profileHtml);
+	const noAnime = parseProfileFavorites(profileHtml.replace('id="anime_favorites"', 'id="anime_favs"'));
+	assert.equal(noAnime.anime, null);
+	assert.deepStrictEqual(noAnime.characters, full.characters);
+	const noCharacters = parseProfileFavorites(profileHtml.replace('id="character_favorites"', 'id="character_favs"'));
+	assert.equal(noCharacters.characters, null);
+	assert.deepStrictEqual(noCharacters.anime, full.anime);
+});
