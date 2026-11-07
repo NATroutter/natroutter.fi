@@ -17,6 +17,7 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 	}
 
 	const LIST_STATUS_SYNC_INTERVAL_MINUTES = 5
+	const LIST_REQUEST_TIMEOUT_SECONDS = 120 // a 1000 entry page is the largest payload of the sync
 	const FIELDS =
 		"list_status,rank,rating,status,nsfw,average_episode_duration,popularity,num_episodes,num_scoring_users,media_type,start_date,end_date,mean,source,main_picture,genres,alternative_titles,synopsis,studios"
 
@@ -43,7 +44,7 @@ cronAdd("Sync Anime List", "* * * * *", () => {
 	const entries = []
 	let nextUrl = `${MAL_API_BASE}/users/${MAL_USERNAME}/animelist?fields=${FIELDS}&limit=1000&sort=list_updated_at&nsfw=1`
 	while (nextUrl) {
-		const res = requestJson(deps, nextUrl, { headers: { "X-MAL-CLIENT-ID": clientId } })
+		const res = requestJson(deps, nextUrl, { headers: { "X-MAL-CLIENT-ID": clientId }, timeout: LIST_REQUEST_TIMEOUT_SECONDS })
 		if (!res.ok) {
 			const message = res.status === 0 ? "MAL list request failed: " + res.error : "MAL list status " + res.status
 			deps.log.error("[AnimeListSync] " + message)

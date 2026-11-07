@@ -40,6 +40,7 @@ test("creates new shows without character data", () => {
 	assert.strictEqual(hook.httpCalls.length, 1);
 	assert.strictEqual(hook.httpCalls[0].url, FIRST_URL);
 	assert.strictEqual(hook.httpCalls[0].headers["X-MAL-CLIENT-ID"], "client-id");
+	assert.strictEqual(hook.httpCalls[0].timeout, 120);
 	const rows = app.records("anime_series");
 	assert.strictEqual(rows.length, 1);
 	const record = rows[0];
@@ -124,7 +125,9 @@ test("reads PocketBase style sync times with a space", () => {
 });
 
 test("a MAL failure changes nothing and is reported", () => {
-	const series = [{ anime_id: 61967, title: "Old", list_status: { status: "watching" }, list_status_synced_at: ago(10 * MINUTE) }];
+	const series = [
+		{ anime_id: 61967, title: "Old", list_status: { status: "watching" }, list_status_synced_at: ago(10 * MINUTE) },
+	];
 	const { app } = run({ series, http: () => respond(500, "oops") });
 	const rows = app.records("anime_series");
 	assert.strictEqual(rows[0].get("title"), "Old");
