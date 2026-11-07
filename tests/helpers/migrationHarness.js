@@ -36,6 +36,7 @@ function createSchemaApp(collections) {
 	const saved = [];
 
 	const wrap = (entry) => ({
+		...entry,
 		name: entry.name,
 		indexes: entry.indexes,
 		fields: {
@@ -63,7 +64,17 @@ function createSchemaApp(collections) {
 		},
 		save(collection) {
 			saved.push(collection.name);
-			store.set(collection.name, collection._entry);
+			if (collection._entry) {
+				store.set(collection.name, collection._entry);
+				return;
+			}
+			// A collection built with `new Collection({...})` in the migration.
+			const { fields, indexes, ...rest } = collection;
+			store.set(collection.name, {
+				...rest,
+				fieldList: (fields || []).map((field) => ({ ...field })),
+				indexes: indexes || [],
+			});
 		},
 		delete(collection) {
 			store.delete(collection.name);
