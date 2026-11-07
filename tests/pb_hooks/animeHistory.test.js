@@ -1,0 +1,109 @@
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const { createFakeApp } = require("../helpers/fakeApp");
+const { loadHook, respond } = require("../helpers/pbHarness");
+
+const HOOK = path.join(__dirname, "..", "..", ".pb_hooks", "animeHistory.pb.js");
+const RSS = fs.readFileSync(path.join(__dirname, "..", "fixtures", "mal", "rss-rwe.xml"), "utf8");
+const NOW = new Date("2026-11-07T12:00:00Z");
+const CRON = "Update Anime History";
+
+function run({ http, app } = {}) {
+	const fakeApp = app || createFakeApp({});
+	const hook = loadHook(HOOK, {
+		app: fakeApp,
+		http: http || (() => respond(200, RSS)),
+		now: NOW,
+	});
+	hook.runCron(CRON);
+	return { app: fakeApp, hook };
+}
+
+function rssWith(items) {
+	return `<?xml version="1.0"?><rss><channel>${items}</channel></rss>`;
+}
+
+test("fetches the MAL RSS feed", () => {
+	const { hook } = run();
+	assert.strictEqual(hook.httpCalls.length, 1);
+	assert.strictEqual(hook.httpCalls[0].url, "https://myanimelist.net/rss.php?type=rwe&u=NATroutter");
+});
+
+test("saves a snapshot in the shape getHistory reads", () => {
+	const { app } = run();
+	const saved = app.records("anime_history");
+	assert.strictEqual(saved.length, 1);
+	const data = saved[0].get("data");
+	assert.strictEqual(data.data.length, 50);
+	assert.deepStrictEqual(data.data[0], {
+		entry: {
+			mal_id: 61987,
+			type: "anime",
+			name: "Kusuriya no Hitorigoto 3rd Season",
+			url: "https://myanimelist.net/anime/61987",
+		},
+		increment: 4,
+		date: "2026-11-06T17:36:26+00:00",
+	});
+});
+
+test("converts PDT offset to UTC", () => {
+	const { app } = run();
+	const data = app.records("anime_history")[0].get("data");
+	assert.strictEqual(data.data[49].date, "2026-10-15T21:25:21+00:00");
+});
+
+test("decodes XML entities and skips episode 0 and future items", () => {
+	const rss = rssWith(`
+<item><title>Kaguya-sama wa Kokurasetai: Tensai-tachi no Ren&apos;ai &amp; &quot;Zunousen&quot;</title>
+<link>https://myanimelist.net/anime/40591/Kaguya</link><guid>x</guid>
+<description><![CDATA[Re-watching - 7 of 12 episodes]]></description>
+<pubDate>Sun, 01 Nov 2026 01:02:03 +0000</pubDate></item>
+<item><title>Future Show</title><link>https://myanimelist.net/anime/2/Future</link><guid>x</guid>
+<description><![CDATA[Watching - 3 of 12 episodes]]></description>
+<pubDate>Fri, 01 Jan 2100 00:00:00 +0000</pubDate></item>
+<item><title>Some Plan</title><link>https://myanimelist.net/anime/1/Some</link><guid>x</guid>
+<description><![CDATA[Plan to Watch - 0 of 12 episodes]]></description>
+<pubDate>Sat, 07 Nov 2026 01:02:03 +0000</pubDate></item>`);
+	const { app } = run({ http: () => respond(200, rss) });
+	const saved = app.records("anime_history");
+	assert.strictEqual(saved.length, 1);
+	const entries = saved[0].get("data").data;
+	assert.strictEqual(entries.length, 1);
+	assert.strictEqual(entries[0].entry.name, `Kaguya-sama wa Kokurasetai: Tensai-tachi no Ren'ai & "Zunousen"`);
+	assert.strictEqual(entries[0].entry.mal_id, 40591);
+	assert.strictEqual(entries[0].increment, 7);
+	assert.strictEqual(entries[0].date, "2026-11-01T01:02:03+00:00");
+});
+
+test("does not save when data matches the latest snapshot", () => {
+	const first = run();
+	assert.strictEqual(first.app.records("anime_history").length, 1);
+	const second = run({ app: first.app });
+	assert.strictEqual(second.app.records("anime_history").length, 1);
+	assert.ok(second.app.logs.some(([, message]) => /up to date/.test(message)));
+});
+
+test("logs and returns when the request throws", () => {
+	const { app } = run({
+		http: () => {
+			throw new Error("dial tcp timeout");
+		},
+	});
+	assert.strictEqual(app.records("anime_history").length, 0);
+	assert.ok(app.logs.some(([level, message]) => level === "error" && /dial tcp timeout/.test(message)));
+});
+
+test("does not save on non-200 status", () => {
+	const { app } = run({ http: () => respond(503, "") });
+	assert.strictEqual(app.records("anime_history").length, 0);
+	assert.ok(app.logs.some(([level, message]) => level === "error" && /503/.test(message)));
+});
+
+test("does not save an empty snapshot when RSS has no items", () => {
+	const { app } = run({ http: () => respond(200, "<html><body>Too many requests</body></html>") });
+	assert.strictEqual(app.records("anime_history").length, 0);
+	assert.ok(app.logs.some(([level]) => level === "warn" || level === "error"));
+});

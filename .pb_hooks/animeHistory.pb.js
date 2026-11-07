@@ -1,40 +1,115 @@
-cronAdd("Update Anime History", "0 0 * * *", () => {
-    $app.logger().info("[AnimeHistroy] Checking for new anime history data...")
+// Saves a snapshot of recently watched anime episodes.
+// The source is the MyAnimeList "recently watched episodes" RSS feed, so this job does not depend on the Jikan API.
+// The feed only holds the latest 50 episode updates, so the job runs every 6 hours to avoid gaps on binge days.
+// The saved data keeps the Jikan /users/{username}/history shape, because lib/database.ts (getHistory) reads that shape
+// and merges all snapshots by MAL id + episode number.
+cronAdd("Update Anime History", "0 */6 * * *", () => {
+	const RSS_URL = "https://myanimelist.net/rss.php?type=rwe&u=NATroutter"
+	const MONTHS = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 }
+	const log = $app.logger()
 
-	const res = $http.send({
-		url:     "https://api.jikan.moe/v4/users/NATroutter/history",
-		method:  "GET",
-		headers: {"content-type": "application/json"},
-		timeout: 120, // in seconds
-	})
+	log.info("[AnimeHistory] Checking for new anime history data...")
+
+	let res
+	try {
+		res = $http.send({
+			url:     RSS_URL,
+			method:  "GET",
+			headers: {"user-agent": "Mozilla/5.0 (compatible; natroutter.fi anime history sync)"},
+			timeout: 30, // in seconds
+		})
+	} catch (err) {
+		log.error("[AnimeHistory] RSS request failed - keeping cached data: " + err)
+		return
+	}
 
 	if (res.statusCode != 200) {
-		$app.logger().error("[AnimeHistory] API request failed with status code: " + res.statusCode)
-		return;
+		log.error("[AnimeHistory] RSS request failed with status code: " + res.statusCode + " - keeping cached data")
+		return
 	}
 
-	if (res == undefined || res.json == undefined) {
-		$app.logger().error("[AnimeHistroy] API request failed - no data received from Jikan API endpoint")
-		return;
+	const decode = (text) => text
+		.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+		.replace(/&lt;/g, "<")
+		.replace(/&gt;/g, ">")
+		.replace(/&quot;/g, "\"")
+		.replace(/&apos;/g, "'")
+		.replace(/&#(\d+);/g, (match, code) => String.fromCodePoint(Number(code)))
+		.replace(/&#x([0-9a-f]+);/gi, (match, code) => String.fromCodePoint(parseInt(code, 16)))
+		.replace(/&amp;/g, "&") // decoded last, so "&amp;lt;" becomes "&lt;" and not "<"
+
+	const readTag = (xml, name) => {
+		const match = new RegExp("<" + name + ">([\\s\\S]*?)</" + name + ">").exec(xml)
+		return match ? decode(match[1]).trim() : ""
 	}
 
-	const now = new Date();
-	const apiData = res.json;
-	apiData.data = apiData.data.filter((entry) => new Date(entry.date) <= now);
+	// RFC 822 date with a numeric offset, for example "Fri, 06 Nov 2026 09:36:26 -0800".
+	// Returns the time in UTC milliseconds, or null when the format is unknown.
+	const parseDate = (text) => {
+		const m = /(\d{1,2}) (\w{3}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) ([+-])(\d{2})(\d{2})/.exec(text)
+		if (!m || MONTHS[m[2]] === undefined) return null
+		const offsetMinutes = (m[7] === "-" ? -1 : 1) * (Number(m[8]) * 60 + Number(m[9]))
+		const localMs = Date.UTC(Number(m[3]), MONTHS[m[2]], Number(m[1]), Number(m[4]), Number(m[5]), Number(m[6]))
+		return localMs - offsetMinutes * 60000
+	}
+
+	const body = toString(res.body)
+	const now = Date.now()
+	const entries = []
+	let unreadable = 0
+
+	const itemPattern = /<item>([\s\S]*?)<\/item>/g
+	let itemMatch
+	while ((itemMatch = itemPattern.exec(body)) !== null) {
+		const item = itemMatch[1]
+		const idMatch = /\/anime\/(\d+)/.exec(readTag(item, "link"))
+		const episodeMatch = /(\d+) of /.exec(readTag(item, "description"))
+		const watchedAt = parseDate(readTag(item, "pubDate"))
+
+		if (!idMatch || !episodeMatch || watchedAt === null) {
+			unreadable++
+			continue
+		}
+
+		const episode = Number(episodeMatch[1])
+		// Episode 0 is a list change without a watched episode (for example "Plan to Watch")
+		if (episode < 1 || watchedAt > now) continue
+
+		const malId = Number(idMatch[1])
+		entries.push({
+			entry: {
+				mal_id: malId,
+				type:   "anime",
+				name:   readTag(item, "title"),
+				url:    "https://myanimelist.net/anime/" + malId,
+			},
+			increment: episode,
+			date:      new Date(watchedAt).toISOString().replace(/\.\d{3}Z$/, "+00:00"),
+		})
+	}
+
+	if (unreadable > 0) {
+		log.warn("[AnimeHistory] Skipped " + unreadable + " RSS item(s) with an unknown format")
+	}
+
+	// MAL sometimes answers with an error page instead of the feed, don't save an empty snapshot from that
+	if (entries.length === 0) {
+		log.warn("[AnimeHistory] RSS feed has no watched episodes - keeping cached data")
+		return
+	}
+
+	const apiData = { data: entries }
 
 	//Find the latest created record
-	let record = $app.findRecordsByFilter(
+	const latest = $app.findRecordsByFilter(
 		"anime_history",                              // collection
-		"", 										  // filter
+		"",                                           // filter
 		"-created",                                   // sort
 		1,                                            // limit
 		0,                                            // offset
 	)[0]
 
-	if (record !== undefined) {
-		const data = record.getString("data");
-		const dbDataObj = JSON.parse(data);
-
+	if (latest !== undefined) {
 		// Normalize both objects with sorted keys (recursively)
 		const sortKeys = (obj) => {
 			if (Array.isArray(obj)) {
@@ -49,33 +124,20 @@ cronAdd("Update Anime History", "0 0 * * *", () => {
 			return obj;
 		};
 
-		const normalizedDbData = JSON.stringify(sortKeys(dbDataObj));
+		const normalizedDbData = JSON.stringify(sortKeys(JSON.parse(latest.getString("data"))));
 		const normalizedApiData = JSON.stringify(sortKeys(apiData));
 
-
-		//Check if data in databse is same that api returned!
-		if (normalizedDbData !== normalizedApiData) {
-			$app.logger().info("[AnimeHistroy] New anime history detected - saving to database...")
-
-			let collection = $app.findCollectionByNameOrId("anime_history")
-			let record = new Record(collection)
-			record.set("data", apiData)
-			$app.save(record);
-
-			$app.logger().info("[AnimeHistroy] New anime history saved successfully!")
-		} else {
-			$app.logger().info("[AnimeHistroy] No new anime history found - database is up to date")
+		if (normalizedDbData === normalizedApiData) {
+			log.info("[AnimeHistory] No new anime history found - database is up to date")
+			return
 		}
-	} else {
-
-		$app.logger().info("[AnimeHistroy] New anime history detected - saving to database...")
-
-		let collection = $app.findCollectionByNameOrId("anime_history")
-		let record = new Record(collection)
-		record.set("data", apiData)
-		$app.save(record);
-
-		$app.logger().info("[AnimeHistroy] New anime history saved successfully!")
-
 	}
+
+	log.info("[AnimeHistory] New anime history detected - saving " + entries.length + " entries to database...")
+
+	const record = new Record($app.findCollectionByNameOrId("anime_history"))
+	record.set("data", apiData)
+	$app.save(record)
+
+	log.info("[AnimeHistory] New anime history saved successfully!")
 })

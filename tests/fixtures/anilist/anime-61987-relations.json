@@ -1,0 +1,66 @@
+{
+  "data": {
+    "Media": {
+      "relations": {
+        "edges": [
+          {
+            "relationType": "ADAPTATION",
+            "node": {
+              "type": "MANGA",
+              "idMal": 86769
+            }
+          },
+          {
+            "relationType": "PREQUEL",
+            "node": {
+              "type": "ANIME",
+              "idMal": 58514
+            }
+          },
+          {
+            "relationType": "SEQUEL",
+            "node": {
+              "type": "ANIME",
+              "idMal": 62841
+            }
+          },
+          {
+            "relationType": "SIDE_STORY",
+            "node": {
+              "type": "ANIME",
+              "idMal": 62844
+            }
+          },
+          {
+            "relationType": "ALTERNATIVE",
+            "node": {
+              "type": "MANGA",
+              "idMal": 107562
+            }
+          },
+          {
+            "relationType": "OTHER",
+            "node": {
+              "type": "ANIME",
+              "idMal": 65097
+            }
+          },
+          {
+            "relationType": "OTHER",
+            "node": {
+              "type": "ANIME",
+              "idMal": 65189
+            }
+          },
+          {
+            "relationType": "SIDE_STORY",
+            "node": {
+              "type": "ANIME",
+              "idMal": 65119
+            }
+          }
+        ]
+      }
+    }
+  }
+}

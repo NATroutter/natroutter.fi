@@ -8,6 +8,7 @@
 		"build": "next build",
 		"start": "next start",
 		"lint": "biome check --write",
+		"test": "node --test \"tests/**/*.test.js\"",
 		"docker-build": "docker build --no-cache -t natroutter-fi-frontend:local .",
 		"docker-start": "docker compose up -d"
 	},
