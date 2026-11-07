@@ -181,6 +181,9 @@ test("a run with a new show writes one summary line", () => {
 	assert.strictEqual(message, "[AnimeListSync] 1 list entries, 0 changed, 1 new");
 	assert.strictEqual(typeof fields.durationMs, "number");
 	delete fields.durationMs;
+	// The health and totals fields are checked in runHealthTotals.test.js
+	delete fields.health;
+	delete fields.totals;
 	assert.deepStrictEqual(fields, {
 		requests: 1,
 		updated: 1,

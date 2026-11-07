@@ -7,9 +7,9 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 	const { fetchMangaRelations } = require(`${__hooks}/lib/anilist.js`)
 	const { buildDetails } = require(`${__hooks}/lib/details.js`)
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
-	const { loadAllSeries, pickDue, markKindFailed, markKindOk } = require(`${__hooks}/lib/schedule.js`)
+	const { loadAllSeries, pickDue, nextDueAt, markKindFailed, markKindOk } = require(`${__hooks}/lib/schedule.js`)
 	const { readJson } = require(`${__hooks}/lib/records.js`)
-	const { countingHttp, logLine, safeFields, summaryFields, countMissing } = require(`${__hooks}/lib/runLog.js`)
+	const { countingHttp, logLine, safeFields, summaryFields, countMissing, healthOf, seriesTotals } = require(`${__hooks}/lib/runLog.js`)
 
 	const startedAt = Date.now()
 	const counted = countingHttp($http)
@@ -54,16 +54,32 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 	const alerts = createAlerts(deps, now)
 
 	if (!deps.env("MAL_CLIENT_ID")) {
+		// The alert call comes first so the health field shows the state after this failure
+		alerts.failure("details", "MAL_CLIENT_ID is not set")
 		logLine(deps.log, "error", "[AnimeDetailsSync] details sync skipped because MAL_CLIENT_ID is not set", {
 			error: "MAL_CLIENT_ID is not set",
+			health: healthOf(alerts, "details"),
 		})
-		alerts.failure("details", "MAL_CLIENT_ID is not set")
 		return
 	}
 
 	const allSeries = loadAllSeries(deps)
 	const due = pickDue(allSeries, "details", "details_fetched_at", now, SHOWS_PER_RUN)
-	if (due.length === 0) return
+	if (due.length === 0) {
+		// Nothing due: a debug heartbeat shows the sync is alive and when it wakes up again
+		const missing = countMissing(allSeries, "details_fetched_at")
+		logLine(deps.log, "debug", `[AnimeDetailsSync] nothing due, ${missing} still missing details`, {
+			durationMs: Date.now() - startedAt,
+			remaining: missing,
+			totals: safeFields(() => seriesTotals(allSeries, "details", {}, {}), null),
+			health: healthOf(alerts, "details"),
+			next_due_at: safeFields(() => {
+				const next = nextDueAt(allSeries, "details", "details_fetched_at")
+				return next === null ? null : next.toISOString()
+			}, null),
+		})
+		return
+	}
 
 	// REQUEST_GAP_MS between every two requests of the run, none before the first
 	let requestCount = 0
@@ -233,6 +249,18 @@ cronAdd("Sync Anime Details", "* * * * *", () => {
 		deps.log,
 		"info",
 		`[AnimeDetailsSync] updated ${updated} shows, ${failed} failed, ${remaining} still missing details`,
-		summaryFields(counted.stats, Date.now() - startedAt, updated, failed, { remaining: remaining }, shows),
+		summaryFields(
+			counted.stats,
+			Date.now() - startedAt,
+			updated,
+			failed,
+			{
+				remaining: remaining,
+				totals: safeFields(() => seriesTotals(allSeries, "details", updatedIds, {}), null),
+				health: healthOf(alerts, "details"),
+				health_manga_relations: healthOf(alerts, "manga_relations"),
+			},
+			shows,
+		),
 	)
 })

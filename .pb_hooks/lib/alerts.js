@@ -195,7 +195,26 @@ function createAlerts(deps, now) {
 		failure(kind, text, { immediate: immediate });
 	}
 
-	return { success: success, failure: failure, runResult: runResult };
+	// The health of a kind for the run logs: its sync_status row as a plain object, or null when the row is
+	// missing or unreadable. Never throws and never writes, so reading it cannot change a run.
+	function status(kind) {
+		try {
+			const record = deps.app.findFirstRecordByFilter("sync_status", "kind = {:kind}", { kind: kind });
+			const lastSuccess = readDate(record, "last_success_at");
+			const lastFailure = readDate(record, "last_failure_at");
+			return {
+				consecutive_failures: Number(record.get("consecutive_failures")) || 0,
+				alerting: record.get("alerting") === true,
+				last_success_at: lastSuccess === null ? null : lastSuccess.toISOString(),
+				last_failure_at: lastFailure === null ? null : lastFailure.toISOString(),
+				last_error: record.getString("last_error"),
+			};
+		} catch (err) {
+			return null;
+		}
+	}
+
+	return { success: success, failure: failure, runResult: runResult, status: status };
 }
 
 module.exports = { STALE_THRESHOLDS_MS, sendGotify, createAlerts };

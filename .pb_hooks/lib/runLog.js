@@ -106,4 +106,39 @@ function countMissing(records, field) {
 	return missing
 }
 
-module.exports = { MAX_ITEMS, countingHttp, logLine, safeFields, failureFields, summaryFields, countMissing }
+// The health field of a kind: its sync_status as alerts.status reports it, or null when it cannot be read.
+// Read it after the run's success, failure or runResult call so it shows the state that call left behind.
+function healthOf(alerts, kind) {
+	return safeFields(() => alerts.status(kind), null)
+}
+
+// The totals field of the show kinds, counted from the series list the hook already loaded.
+// updatedIds holds the record ids this run saved for kind, they count as done although the loaded copies are old.
+// dubbedById holds the dub flag the voices run saved for those ids.
+function seriesTotals(records, kind, updatedIds, dubbedById) {
+	const totals = { series: records.length, with_details: 0, with_cast: 0, with_voices: 0, dubbed: 0 }
+	const kinds = ["details", "cast", "voices"]
+	for (let i = 0; i < records.length; i++) {
+		const record = records[i]
+		const doneNow = !!(updatedIds && updatedIds[record.id])
+		for (let k = 0; k < kinds.length; k++) {
+			if ((kinds[k] === kind && doneNow) || readDate(record, kinds[k] + "_fetched_at") !== null) totals["with_" + kinds[k]]++
+		}
+		let dubbed = record.get("dubbed") === true
+		if (kind === "voices" && doneNow && dubbedById && dubbedById[record.id] !== undefined) dubbed = dubbedById[record.id] === true
+		if (dubbed) totals.dubbed++
+	}
+	return totals
+}
+
+module.exports = {
+	MAX_ITEMS,
+	countingHttp,
+	logLine,
+	safeFields,
+	failureFields,
+	summaryFields,
+	countMissing,
+	healthOf,
+	seriesTotals,
+}

@@ -112,6 +112,9 @@ function createFakeApp({ collections, copyOnRead } = {}) {
 			if (rows.length === 0) throw new Error("sql: no rows in result set");
 			return read(rows[0]);
 		},
+		countRecords(collection) {
+			return list(collection).length;
+		},
 		findRecordById(collection, id) {
 			const found = list(collection).find((record) => record.id === id);
 			if (!found) throw new Error("sql: no rows in result set");

@@ -92,6 +92,23 @@ function pickDue(records, kind, timestampField, now, limit) {
 	return candidates.slice(0, limit).map((c) => c.record);
 }
 
+// The earliest time any of the records becomes due again for the kind, or null when none will.
+// Meant for a run with nothing due: a record counts from the later of its stale time and the end of its backoff.
+function nextDueAt(records, kind, timestampField) {
+	let earliest = null;
+	for (let i = 0; i < records.length; i++) {
+		const record = records[i];
+		const fetchedAt = readDate(record, timestampField);
+		const retryAfter = readDate({ getString: () => getKindState(record, kind).retry_after }, "retry_after");
+		// A never fetched record is due as soon as its backoff ends, and without a backoff it is due already
+		if (fetchedAt === null && retryAfter === null) continue;
+		let dueAt = fetchedAt === null ? 0 : fetchedAt.getTime() + (isHot(record) ? HOT_MAX_AGE_MS : COLD_MAX_AGE_MS);
+		if (retryAfter !== null && retryAfter.getTime() > dueAt) dueAt = retryAfter.getTime();
+		if (earliest === null || dueAt < earliest) earliest = dueAt;
+	}
+	return earliest === null ? null : new Date(earliest);
+}
+
 module.exports = {
 	HOT_MAX_AGE_MS,
 	COLD_MAX_AGE_MS,
@@ -104,4 +121,5 @@ module.exports = {
 	markKindOk,
 	loadAllSeries,
 	pickDue,
+	nextDueAt,
 };

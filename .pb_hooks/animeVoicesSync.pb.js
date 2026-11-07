@@ -8,9 +8,9 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 	const { parseCharactersPage } = require(`${__hooks}/lib/malHtml.js`)
 	const { mergeVoices } = require(`${__hooks}/lib/characters.js`)
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
-	const { loadAllSeries, pickDue, markKindFailed, markKindOk } = require(`${__hooks}/lib/schedule.js`)
+	const { loadAllSeries, pickDue, nextDueAt, markKindFailed, markKindOk } = require(`${__hooks}/lib/schedule.js`)
 	const { readJson, readDate } = require(`${__hooks}/lib/records.js`)
-	const { countingHttp, logLine, safeFields, summaryFields, countMissing } = require(`${__hooks}/lib/runLog.js`)
+	const { countingHttp, logLine, safeFields, summaryFields, countMissing, healthOf, seriesTotals } = require(`${__hooks}/lib/runLog.js`)
 
 	const startedAt = Date.now()
 	const counted = countingHttp($http)
@@ -32,10 +32,26 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 	const allSeries = loadAllSeries(deps)
 	const candidates = allSeries.filter((record) => readDate(record, "cast_fetched_at") !== null)
 	const due = pickDue(candidates, "voices", "voices_fetched_at", now, SHOWS_PER_RUN)
-	if (due.length === 0) return
+	if (due.length === 0) {
+		// Nothing due: a debug heartbeat shows the sync is alive and when it wakes up again.
+		// Only shows with a saved cast can be due, so only they set next_due_at.
+		const missing = countMissing(allSeries, "voices_fetched_at")
+		logLine(deps.log, "debug", `[AnimeVoicesSync] nothing due, ${missing} still missing voices`, {
+			durationMs: Date.now() - startedAt,
+			remaining: missing,
+			totals: safeFields(() => seriesTotals(allSeries, "voices", {}, {}), null),
+			health: healthOf(alerts, "voices"),
+			next_due_at: safeFields(() => {
+				const next = nextDueAt(candidates, "voices", "voices_fetched_at")
+				return next === null ? null : next.toISOString()
+			}, null),
+		})
+		return
+	}
 
 	const shows = []
 	const dubbedIds = []
+	const dubbedById = {}
 	const updatedIds = {}
 	// Failures of the run, reported in one alert call at the end so the streak counts runs
 	const runFailures = []
@@ -218,6 +234,7 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 		}
 		updated++
 		updatedIds[record.id] = true
+		dubbedById[record.id] = page.dubbed === true
 		// The show is saved by now, so a throw here only costs the counts and never marks the show failed
 		shows.push(safeFields(() => describePage(animeId, title, page), { anime_id: animeId, title: title, result: "updated" }))
 		if (page.dubbed) dubbedIds.push(animeId)
@@ -251,6 +268,18 @@ cronAdd("Sync Anime Voices", "* * * * *", () => {
 		deps.log,
 		"info",
 		`[AnimeVoicesSync] updated ${updated} shows, ${failed} failed, ${remaining} still missing voices`,
-		summaryFields(counted.stats, Date.now() - startedAt, updated, failed, { remaining: remaining, dubbed: dubbedIds }, shows),
+		summaryFields(
+			counted.stats,
+			Date.now() - startedAt,
+			updated,
+			failed,
+			{
+				remaining: remaining,
+				dubbed: dubbedIds,
+				totals: safeFields(() => seriesTotals(allSeries, "voices", updatedIds, dubbedById), null),
+				health: healthOf(alerts, "voices"),
+			},
+			shows,
+		),
 	)
 })

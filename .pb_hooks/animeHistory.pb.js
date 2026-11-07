@@ -11,7 +11,7 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 	const { decodeEntities } = require(`${__hooks}/lib/malText.js`)
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
 	const { readJson } = require(`${__hooks}/lib/records.js`)
-	const { countingHttp, logLine, safeFields, failureFields, summaryFields } = require(`${__hooks}/lib/runLog.js`)
+	const { countingHttp, logLine, safeFields, failureFields, summaryFields, healthOf } = require(`${__hooks}/lib/runLog.js`)
 
 	const startedAt = Date.now()
 	const counted = countingHttp($http)
@@ -27,27 +27,33 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 	const log = deps.log
 	const alerts = createAlerts(deps, new Date())
 
-	// The error line of a run that stops before its summary still carries the duration and the request count
-	const errorFields = (fields) => failureFields(counted.stats, Date.now() - startedAt, fields)
+	// The error line of a run that stops before its summary still carries the duration and the request count.
+	// Call it after the alert call, so the health field shows the state this failure left behind.
+	const errorFields = (fields) => {
+		const withHealth = {}
+		for (const name of Object.keys(fields)) withHealth[name] = fields[name]
+		withHealth.health = healthOf(alerts, "history")
+		return failureFields(counted.stats, Date.now() - startedAt, withHealth)
+	}
 
 	const res = requestText(deps, RSS_URL, { timeout: 30 })
 	if (!res.ok) {
 		if (res.status === 0) {
+			alerts.failure("history", "MAL RSS request failed: " + res.error)
 			logLine(
 				log,
 				"error",
 				"[AnimeHistory] RSS request failed - keeping cached data: " + res.error,
 				errorFields({ status: 0, error: res.error }),
 			)
-			alerts.failure("history", "MAL RSS request failed: " + res.error)
 		} else {
+			alerts.failure("history", "MAL RSS status " + res.status)
 			logLine(
 				log,
 				"error",
 				"[AnimeHistory] RSS request failed with status code: " + res.status + " - keeping cached data",
 				errorFields({ status: res.status, error: "MAL RSS status " + res.status }),
 			)
-			alerts.failure("history", "MAL RSS status " + res.status)
 		}
 		return
 	}
@@ -114,13 +120,13 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 
 	// MAL sometimes answers with an error page instead of the feed, don't save an empty snapshot from that
 	if (entries.length === 0) {
+		alerts.failure("history", "MAL RSS feed has no watched episodes")
 		logLine(
 			log,
 			"warn",
 			"[AnimeHistory] RSS feed has no watched episodes - keeping cached data",
 			errorFields({ status: res.status, error: "MAL RSS feed has no watched episodes" }),
 		)
-		alerts.failure("history", "MAL RSS feed has no watched episodes")
 		return
 	}
 
@@ -142,7 +148,9 @@ cronAdd("Update Anime History", "0 */6 * * *", () => {
 	}
 
 	const summarize = (message, fresh) => {
-		logLine(log, "info", message, summaryFields(counted.stats, Date.now() - startedAt, fresh.length, 0, { entries: fresh }, null))
+		// The totals are the entries stored after the run, the health is read after the run's alert call
+		const extra = { entries: fresh, totals: { entries: entries.length }, health: healthOf(alerts, "history") }
+		logLine(log, "info", message, summaryFields(counted.stats, Date.now() - startedAt, fresh.length, 0, extra, null))
 	}
 
 	//Find the latest created record

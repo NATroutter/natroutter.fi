@@ -6,9 +6,9 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 	const { fetchCast } = require(`${__hooks}/lib/malApi.js`)
 	const { buildCharacterData } = require(`${__hooks}/lib/characters.js`)
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
-	const { loadAllSeries, pickDue, markKindFailed, markKindOk } = require(`${__hooks}/lib/schedule.js`)
+	const { loadAllSeries, pickDue, nextDueAt, markKindFailed, markKindOk } = require(`${__hooks}/lib/schedule.js`)
 	const { readJson } = require(`${__hooks}/lib/records.js`)
-	const { countingHttp, logLine, summaryFields, countMissing } = require(`${__hooks}/lib/runLog.js`)
+	const { countingHttp, logLine, safeFields, summaryFields, countMissing, healthOf, seriesTotals } = require(`${__hooks}/lib/runLog.js`)
 
 	const startedAt = Date.now()
 	const counted = countingHttp($http)
@@ -28,16 +28,32 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 	const alerts = createAlerts(deps, now)
 
 	if (!deps.env("MAL_CLIENT_ID")) {
+		// The alert call comes first so the health field shows the state after this failure
+		alerts.failure("cast", "MAL_CLIENT_ID is not set")
 		logLine(deps.log, "error", "[AnimeCastSync] cast sync skipped because MAL_CLIENT_ID is not set", {
 			error: "MAL_CLIENT_ID is not set",
+			health: healthOf(alerts, "cast"),
 		})
-		alerts.failure("cast", "MAL_CLIENT_ID is not set")
 		return
 	}
 
 	const allSeries = loadAllSeries(deps)
 	const due = pickDue(allSeries, "cast", "cast_fetched_at", now, SHOWS_PER_RUN)
-	if (due.length === 0) return
+	if (due.length === 0) {
+		// Nothing due: a debug heartbeat shows the sync is alive and when it wakes up again
+		const missing = countMissing(allSeries, "cast_fetched_at")
+		logLine(deps.log, "debug", `[AnimeCastSync] nothing due, ${missing} still missing cast`, {
+			durationMs: Date.now() - startedAt,
+			remaining: missing,
+			totals: safeFields(() => seriesTotals(allSeries, "cast", {}, {}), null),
+			health: healthOf(alerts, "cast"),
+			next_due_at: safeFields(() => {
+				const next = nextDueAt(allSeries, "cast", "cast_fetched_at")
+				return next === null ? null : next.toISOString()
+			}, null),
+		})
+		return
+	}
 
 	const shows = []
 	const updatedIds = {}
@@ -200,6 +216,17 @@ cronAdd("Sync Anime Cast", "* * * * *", () => {
 		deps.log,
 		"info",
 		`[AnimeCastSync] updated ${updated} shows, ${failed} failed, ${remaining} still missing cast`,
-		summaryFields(counted.stats, Date.now() - startedAt, updated, failed, { remaining: remaining }, shows),
+		summaryFields(
+			counted.stats,
+			Date.now() - startedAt,
+			updated,
+			failed,
+			{
+				remaining: remaining,
+				totals: safeFields(() => seriesTotals(allSeries, "cast", updatedIds, {}), null),
+				health: healthOf(alerts, "cast"),
+			},
+			shows,
+		),
 	)
 })

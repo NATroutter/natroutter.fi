@@ -7,7 +7,7 @@ cronAdd("Update Anime Favorites", "0 * * * *", () => {
 	const { requestText } = require(`${__hooks}/lib/request.js`)
 	const { createAlerts } = require(`${__hooks}/lib/alerts.js`)
 	const { readJson } = require(`${__hooks}/lib/records.js`)
-	const { countingHttp, logLine, safeFields, failureFields, summaryFields } = require(`${__hooks}/lib/runLog.js`)
+	const { countingHttp, logLine, safeFields, failureFields, summaryFields, healthOf } = require(`${__hooks}/lib/runLog.js`)
 
 	const startedAt = Date.now()
 	const counted = countingHttp($http)
@@ -25,14 +25,19 @@ cronAdd("Update Anime Favorites", "0 * * * *", () => {
 	const alerts = createAlerts(deps, now)
 
 	// The error line also carries the duration and the request count, a run that stops here writes no summary
+	// The alert call comes first so the health field shows the state after this failure
 	function fail(message, status, options) {
+		alerts.failure("favorites", message, options)
 		logLine(
 			deps.log,
 			"error",
 			"[AnimeFavorites] " + message + " - keeping cached data",
-			failureFields(counted.stats, Date.now() - startedAt, { status: status, error: message }),
+			failureFields(counted.stats, Date.now() - startedAt, {
+				status: status,
+				error: message,
+				health: healthOf(alerts, "favorites"),
+			}),
 		)
-		alerts.failure("favorites", message, options)
 	}
 
 	// Ids and names that are in one list and not in the other, matched on mal_id
@@ -59,11 +64,16 @@ cronAdd("Update Anime Favorites", "0 * * * *", () => {
 			}),
 			{},
 		)
+		// The totals are the counts stored after the run, the health is read after the run's alert call
+		const extra = Object.assign({}, changes, {
+			totals: { anime: listOf(current, "anime").length, characters: listOf(current, "characters").length },
+			health: healthOf(alerts, "favorites"),
+		})
 		logLine(
 			deps.log,
 			"info",
 			message,
-			summaryFields(counted.stats, Date.now() - startedAt, saved ? 1 : 0, failedRun ? 1 : 0, changes, null),
+			summaryFields(counted.stats, Date.now() - startedAt, saved ? 1 : 0, failedRun ? 1 : 0, extra, null),
 		)
 	}
 
