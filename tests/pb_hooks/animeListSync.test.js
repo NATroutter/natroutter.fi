@@ -160,7 +160,8 @@ test("the client id never reaches a log line", () => {
 	assert.ok(!JSON.stringify(ok.app.logs).includes("client-id"));
 });
 
-const infoLines = (app) => app.logs.filter(([level, message]) => level === "info" && message.startsWith("[AnimeListSync]"));
+const infoLines = (app) =>
+	app.logs.filter(([level, message]) => level === "info" && message.startsWith("[AnimeListSync]"));
 
 function oldRow(id, title, status) {
 	return {
@@ -297,7 +298,10 @@ test("list pages wait the request gap between them", () => {
 });
 
 test("a paging.next outside the MAL API is a failure that writes nothing", () => {
-	for (const next of ["https://evil.example/v2/users/NATroutter/animelist?offset=1000", "http://api.myanimelist.net/v2/x"]) {
+	for (const next of [
+		"https://evil.example/v2/users/NATroutter/animelist?offset=1000",
+		"http://api.myanimelist.net/v2/x",
+	]) {
 		const { app, hook } = run({ http: () => respond(200, { data: [entry(1, "One")], paging: { next } }) });
 		assert.strictEqual(hook.httpCalls.length, 1);
 		assert.strictEqual(app.records("anime_series").length, 0);

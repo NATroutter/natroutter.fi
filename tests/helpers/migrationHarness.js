@@ -56,7 +56,11 @@ function createSchemaApp(collections, records) {
 		store.set(name, { name, fieldList: fields.map((field) => ({ ...field })), indexes: [] });
 	}
 	const rows = new Map();
-	for (const [name, list] of Object.entries(records || {})) rows.set(name, list.map((row) => ({ ...row })));
+	for (const [name, list] of Object.entries(records || {}))
+		rows.set(
+			name,
+			list.map((row) => ({ ...row })),
+		);
 	const saved = [];
 
 	const wrap = (entry) => ({

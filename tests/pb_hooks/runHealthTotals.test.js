@@ -34,8 +34,7 @@ function start(file, cron, { collections, http, env }) {
 	return { app, hook };
 }
 
-const linesOf = (app, level, prefix) =>
-	app.logs.filter(([l, message]) => l === level && message.startsWith(prefix));
+const linesOf = (app, level, prefix) => app.logs.filter(([l, message]) => l === level && message.startsWith(prefix));
 
 const healthOk = (lastSuccessAt) => ({
 	consecutive_failures: 0,
@@ -165,7 +164,11 @@ test("an idle details run writes one debug heartbeat and no info line", () => {
 });
 
 test("an idle run with no series reports a null next_due_at and a null health", () => {
-	const { app } = start(...DETAILS, { collections: { anime_series: [], sync_status: [] }, http: routeDetails, env: MAL_ENV });
+	const { app } = start(...DETAILS, {
+		collections: { anime_series: [], sync_status: [] },
+		http: routeDetails,
+		env: MAL_ENV,
+	});
 	const fields = linesOf(app, "debug", "[AnimeDetailsSync]")[0][2];
 	assert.strictEqual(fields.next_due_at, null);
 	assert.strictEqual(fields.health, null);
@@ -179,7 +182,10 @@ const CAST = ["animeCastSync.pb.js", "Sync Anime Cast"];
 test("cast summary carries health and totals", () => {
 	const { app } = start(...CAST, {
 		collections: {
-			anime_series: [{ anime_id: 61987, title: "Show" }, { anime_id: 2, title: "Other", voices_fetched_at: ago(HOUR) }],
+			anime_series: [
+				{ anime_id: 61987, title: "Show" },
+				{ anime_id: 2, title: "Other", voices_fetched_at: ago(HOUR) },
+			],
 			anime_characters: [],
 			sync_status: [],
 		},
@@ -280,7 +286,12 @@ test("list summary carries totals and health", () => {
 	const { app } = start(...LIST, {
 		collections: {
 			anime_series: [
-				{ anime_id: 1, title: "One", list_status: { status: "watching", score: 8 }, list_status_synced_at: ago(10 * MINUTE) },
+				{
+					anime_id: 1,
+					title: "One",
+					list_status: { status: "watching", score: 8 },
+					list_status_synced_at: ago(10 * MINUTE),
+				},
 				{ anime_id: 2, title: "Two", list_status: { status: "watching", score: 8 } },
 			],
 			sync_status: [],
@@ -376,7 +387,12 @@ test("a failed history run's error line carries health", () => {
 
 const WATCHDOG = ["animeWatchdog.pb.js", "Anime Watchdog"];
 const GOTIFY = { GOTIFY_URL: "https://gotify.example", GOTIFY_TOKEN: "secret-token" };
-const ok = (kind, lastSuccessAt) => ({ kind, last_success_at: lastSuccessAt, consecutive_failures: 0, alerting: false });
+const ok = (kind, lastSuccessAt) => ({
+	kind,
+	last_success_at: lastSuccessAt,
+	consecutive_failures: 0,
+	alerting: false,
+});
 
 test("the watchdog writes one summary with a stale and a fresh kind", () => {
 	const { app } = start(...WATCHDOG, {
@@ -392,8 +408,22 @@ test("the watchdog writes one summary with a stale and a fresh kind", () => {
 	assert.strictEqual(lines[0][1], "[AnimeWatchdog] checked 2 kinds, 1 stale");
 	assert.deepStrictEqual(lines[0][2], {
 		kinds: [
-			{ kind: "list", last_success_at: ago(31 * MINUTE), age_minutes: 31, threshold_minutes: 30, stale: true, alerting: true },
-			{ kind: "favorites", last_success_at: ago(HOUR), age_minutes: 60, threshold_minutes: 180, stale: false, alerting: false },
+			{
+				kind: "list",
+				last_success_at: ago(31 * MINUTE),
+				age_minutes: 31,
+				threshold_minutes: 30,
+				stale: true,
+				alerting: true,
+			},
+			{
+				kind: "favorites",
+				last_success_at: ago(HOUR),
+				age_minutes: 60,
+				threshold_minutes: 180,
+				stale: false,
+				alerting: false,
+			},
 		],
 	});
 });
@@ -413,14 +443,24 @@ test("the watchdog summary covers the per show kinds by their oldest fetch", () 
 	assert.strictEqual(lines.length, 1);
 	assert.strictEqual(lines[0][1], "[AnimeWatchdog] checked 3 kinds, 1 stale");
 	assert.deepStrictEqual(lines[0][2].kinds, [
-		{ kind: "details", last_success_at: ago(HOUR), age_minutes: 4320, threshold_minutes: 2880, stale: true, alerting: true },
+		{
+			kind: "details",
+			last_success_at: ago(HOUR),
+			age_minutes: 4320,
+			threshold_minutes: 2880,
+			stale: true,
+			alerting: true,
+		},
 		{ kind: "cast", last_success_at: null, age_minutes: 60, threshold_minutes: 2880, stale: false, alerting: false },
 		{ kind: "voices", last_success_at: null, age_minutes: 60, threshold_minutes: 2880, stale: false, alerting: false },
 	]);
 });
 
 test("a watchdog run with nothing to check still writes its summary", () => {
-	const { app } = start(...WATCHDOG, { collections: { sync_status: [], anime_series: [] }, http: () => respond(200, {}) });
+	const { app } = start(...WATCHDOG, {
+		collections: { sync_status: [], anime_series: [] },
+		http: () => respond(200, {}),
+	});
 	const lines = linesOf(app, "info", "[AnimeWatchdog]");
 	assert.strictEqual(lines.length, 1);
 	assert.strictEqual(lines[0][1], "[AnimeWatchdog] checked 0 kinds, 0 stale");

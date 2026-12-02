@@ -4,7 +4,12 @@ const { createRecord } = require("../helpers/fakeApp");
 const { readJson, readDate } = require("../../.pb_hooks/lib/records.js");
 
 test("readJson parses JSON fields and falls back", () => {
-	const record = createRecord("anime_series", { data: { status: "currently_airing" }, empty: "", bad: "{oops", nul: "null" });
+	const record = createRecord("anime_series", {
+		data: { status: "currently_airing" },
+		empty: "",
+		bad: "{oops",
+		nul: "null",
+	});
 	assert.deepStrictEqual(readJson(record, "data", {}), { status: "currently_airing" });
 	assert.deepStrictEqual(readJson(record, "empty", { a: 1 }), { a: 1 });
 	assert.deepStrictEqual(readJson(record, "bad", []), []);

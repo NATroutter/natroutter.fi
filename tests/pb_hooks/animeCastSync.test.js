@@ -64,7 +64,9 @@ test("keeps voices on existing character records", () => {
 	const voices = [{ person: { mal_id: 5 }, language: "Japanese" }];
 	const { app } = run({
 		series: [{ anime_id: 61987 }],
-		characters: [{ id: "old1", character_id: 155904, data: { mal_id: 155904, name: "Old", voices }, fetched_at: ago(1000) }],
+		characters: [
+			{ id: "old1", character_id: 155904, data: { mal_id: 155904, name: "Old", voices }, fetched_at: ago(1000) },
+		],
 	});
 	const characters = app.records("anime_characters");
 	assert.strictEqual(characters.length, 32);
@@ -78,9 +80,7 @@ test("an empty cast never wipes a known cast", () => {
 	const known = ["a", "b", "c"];
 	const meta = { 1: { role: "Main", favorites: 3 } };
 	const { app } = run({
-		series: [
-			{ anime_id: 61987, characters: known, character_meta: meta, cast_fetched_at: ago(48 * 3600000) },
-		],
+		series: [{ anime_id: 61987, characters: known, character_meta: meta, cast_fetched_at: ago(48 * 3600000) }],
 		http: () => respond(200, { data: [], paging: {} }),
 	});
 	const record = app.records("anime_series")[0];
@@ -123,7 +123,8 @@ test("a failing character save marks the cast failed and keeps the series cast",
 	});
 	const save = app.save;
 	app.save = (record) => {
-		if (record.collectionName === "anime_characters" && record.get("character_id") === 155904) throw new Error("disk full");
+		if (record.collectionName === "anime_characters" && record.get("character_id") === 155904)
+			throw new Error("disk full");
 		save(record);
 	};
 	run({ app });
@@ -332,9 +333,7 @@ test("a voices save made before a cast failure survives the failure save", () =>
 	const { characters, meta } = knownCast();
 	const app = createFakeApp({
 		collections: {
-			anime_series: [
-				{ id: "s1", anime_id: 61987, character_meta: meta, cast_fetched_at: ago(48 * 3600000) },
-			],
+			anime_series: [{ id: "s1", anime_id: 61987, character_meta: meta, cast_fetched_at: ago(48 * 3600000) }],
 			anime_characters: characters,
 			sync_status: [],
 		},
@@ -358,7 +357,11 @@ test("a voices save made before a cast failure survives the failure save", () =>
 
 test("remaining leaves out the shows this run saved when finds return copies", () => {
 	const app = createFakeApp({
-		collections: { anime_series: [1, 2, 3, 4, 5].map((id) => ({ anime_id: id })), anime_characters: [], sync_status: [] },
+		collections: {
+			anime_series: [1, 2, 3, 4, 5].map((id) => ({ anime_id: id })),
+			anime_characters: [],
+			sync_status: [],
+		},
 		copyOnRead: true,
 	});
 	run({ app, http: () => respond(200, { data: [], paging: {} }) });
@@ -378,7 +381,11 @@ test("cast entries without a node or a node id are skipped and the show is saved
 
 test("an unexpected error in one show marks it failed and the next show is still saved", () => {
 	const app = createFakeApp({
-		collections: { anime_series: [{ anime_id: 1, title: "Broken" }, { anime_id: 2 }], anime_characters: [], sync_status: [] },
+		collections: {
+			anime_series: [{ anime_id: 1, title: "Broken" }, { anime_id: 2 }],
+			anime_characters: [],
+			sync_status: [],
+		},
 	});
 	const broken = app.records("anime_series")[0];
 	broken.getStringSlice = () => {
@@ -391,12 +398,21 @@ test("an unexpected error in one show marks it failed and the next show is still
 	const [, , fields] = infoLines(app)[0];
 	assert.strictEqual(fields.failed, 1);
 	assert.strictEqual(fields.updated, 1);
-	assert.deepStrictEqual(fields.shows[0], { anime_id: 1, title: "Broken", result: "failed", error: message, status: 0 });
+	assert.deepStrictEqual(fields.shows[0], {
+		anime_id: 1,
+		title: "Broken",
+		result: "failed",
+		error: message,
+		status: 0,
+	});
 	assert.strictEqual(statusOf(app, "cast").get("consecutive_failures"), 1);
 });
 
 test("cast paging past 20 pages is a failed show that keeps the known cast", () => {
-	const more = { data: [{ node: { id: 1 }, role: "Main" }], paging: { next: "https://api.myanimelist.net/v2/anime/61987/characters?offset=1" } };
+	const more = {
+		data: [{ node: { id: 1 }, role: "Main" }],
+		paging: { next: "https://api.myanimelist.net/v2/anime/61987/characters?offset=1" },
+	};
 	const { app, hook } = run({
 		series: [{ anime_id: 61987, title: "Show", characters: ["a"], cast_fetched_at: ago(48 * 3600000) }],
 		http: () => respond(200, more),

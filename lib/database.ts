@@ -204,8 +204,7 @@ export async function getHistory(): Promise<AnimeHistoryUpdate[]> {
 //***************************************
 //*           ANIME DATA                *
 //***************************************
-const ANIME_SERIES_ENTRY_FIELDS =
-	"anime_id,data,list_status,list_status_synced_at,dubbed,details,details_fetched_at";
+const ANIME_SERIES_ENTRY_FIELDS = "anime_id,data,list_status,list_status_synced_at,dubbed,details,details_fetched_at";
 
 function buildAnimeEntry(record: AnimeSeriesRecord): AnimeEntry | undefined {
 	if (!record.data || !record.list_status) {

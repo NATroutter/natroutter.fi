@@ -193,7 +193,6 @@ export interface AnimeCharacterFull extends AnimeCharacter {
 	voices: AnimeVoiceActor[];
 }
 
-
 export interface AnimeVoiceActor {
 	person: {
 		mal_id: number;

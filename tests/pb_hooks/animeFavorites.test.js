@@ -74,7 +74,9 @@ test("a page without favorites sections changes nothing and alerts at once", () 
 	const { app, hook } = run({
 		env: GOTIFY,
 		http: gotifyOr(() => respond(200, "<html><body>Just a moment...</body></html>")),
-		app: createFakeApp({ collections: { anime_favorites: [{ id: "fav1", data: { data: { anime: [1], characters: [] } } }] } }),
+		app: createFakeApp({
+			collections: { anime_favorites: [{ id: "fav1", data: { data: { anime: [1], characters: [] } } }] },
+		}),
 	});
 	assert.deepStrictEqual(JSON.parse(JSON.stringify(app.records("anime_favorites")[0].get("data"))), {
 		data: { anime: [1], characters: [] },

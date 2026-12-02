@@ -131,7 +131,8 @@ test("sends the browser user agent", () => {
 	assert.match(hook.httpCalls[0].headers["user-agent"], /Chrome\/130/);
 });
 
-const infoLines = (app) => app.logs.filter(([level, message]) => level === "info" && message.startsWith("[AnimeHistory]"));
+const infoLines = (app) =>
+	app.logs.filter(([level, message]) => level === "info" && message.startsWith("[AnimeHistory]"));
 
 const rssItem = (id, title, episode, pubDate) =>
 	`<item><title>${title}</title><link>https://myanimelist.net/anime/${id}/x</link><guid>x</guid>` +

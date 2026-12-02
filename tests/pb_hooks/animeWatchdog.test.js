@@ -53,17 +53,25 @@ test("skips a kind without a sync_status record", () => {
 test("alerts when the oldest show details are stale", () => {
 	const { hook } = run({
 		series: [
-			{ anime_id: 1, details_fetched_at: ago(1 * HOUR), cast_fetched_at: ago(1 * HOUR), voices_fetched_at: ago(1 * HOUR) },
-			{ anime_id: 2, details_fetched_at: ago(3 * DAY), cast_fetched_at: ago(1 * HOUR), voices_fetched_at: ago(1 * HOUR) },
+			{
+				anime_id: 1,
+				details_fetched_at: ago(1 * HOUR),
+				cast_fetched_at: ago(1 * HOUR),
+				voices_fetched_at: ago(1 * HOUR),
+			},
+			{
+				anime_id: 2,
+				details_fetched_at: ago(3 * DAY),
+				cast_fetched_at: ago(1 * HOUR),
+				voices_fetched_at: ago(1 * HOUR),
+			},
 		],
 	});
 	assert.deepStrictEqual(titles(hook), ["natroutter.fi: details.stale broken"]);
 });
 
 test("a never fetched show alerts only when the kind has not succeeded within the threshold", () => {
-	const series = [
-		{ anime_id: 1, details_fetched_at: ago(HOUR), cast_fetched_at: "", voices_fetched_at: ago(HOUR) },
-	];
+	const series = [{ anime_id: 1, details_fetched_at: ago(HOUR), cast_fetched_at: "", voices_fetched_at: ago(HOUR) }];
 	const old = run({ series, status: [ok("cast", ago(3 * DAY))] });
 	assert.deepStrictEqual(titles(old.hook), ["natroutter.fi: cast.stale broken"]);
 	const recent = run({ series, status: [ok("cast", ago(HOUR))] });

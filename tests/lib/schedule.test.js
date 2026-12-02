@@ -29,7 +29,10 @@ test("constants match the plan", () => {
 test("isHot is true for watching or currently airing shows", () => {
 	assert.strictEqual(isHot(series({ list_status: { status: "watching" } })), true);
 	assert.strictEqual(isHot(series({ data: { status: "currently_airing" } })), true);
-	assert.strictEqual(isHot(series({ list_status: { status: "completed" }, data: { status: "finished_airing" } })), false);
+	assert.strictEqual(
+		isHot(series({ list_status: { status: "completed" }, data: { status: "finished_airing" } })),
+		false,
+	);
 	assert.strictEqual(isHot(series({})), false);
 });
 
@@ -46,7 +49,11 @@ test("pickDue puts never fetched shows first then oldest", () => {
 
 test("pickDue refreshes hot shows after 6 hours and others after 24 hours", () => {
 	const watching = series({ id: "watching", list_status: { status: "watching" }, details_fetched_at: hoursAgo(7) });
-	const doneRecent = series({ id: "doneRecent", list_status: { status: "completed" }, details_fetched_at: hoursAgo(7) });
+	const doneRecent = series({
+		id: "doneRecent",
+		list_status: { status: "completed" },
+		details_fetched_at: hoursAgo(7),
+	});
 	const doneOld = series({ id: "doneOld", list_status: { status: "completed" }, details_fetched_at: hoursAgo(25) });
 	const airing = series({ id: "airing", data: { status: "currently_airing" }, details_fetched_at: hoursAgo(7) });
 	const due = pickDue([watching, doneRecent, doneOld, airing], "details", "details_fetched_at", now, 10);
@@ -55,8 +62,16 @@ test("pickDue refreshes hot shows after 6 hours and others after 24 hours", () =
 
 test("pickDue skips shows in backoff", () => {
 	const retryAt = new Date(now.getTime() + 3600000).toISOString();
-	const blocked = series({ id: "blocked", details_fetched_at: "", sync_state: { details: { failures: 1, retry_after: retryAt } } });
-	const otherKind = series({ id: "other", details_fetched_at: "", sync_state: { cast: { failures: 1, retry_after: retryAt } } });
+	const blocked = series({
+		id: "blocked",
+		details_fetched_at: "",
+		sync_state: { details: { failures: 1, retry_after: retryAt } },
+	});
+	const otherKind = series({
+		id: "other",
+		details_fetched_at: "",
+		sync_state: { cast: { failures: 1, retry_after: retryAt } },
+	});
 	const due = pickDue([blocked, otherKind], "details", "details_fetched_at", now, 10);
 	assert.deepStrictEqual(
 		due.map((r) => r.id),

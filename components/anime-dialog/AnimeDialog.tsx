@@ -319,10 +319,7 @@ export function AnimeDialog({ data, children, open: controlledOpen, onOpenChange
 
 								{/*Bottom section*/}
 								<div className="grid min-w-0 w-full grid-cols-[minmax(0,1fr)] gap-4">
-									<AnimeDialogRelations
-										entries={relations}
-										onAnimeRelationClick={handleAnimeRelationClick}
-									/>
+									<AnimeDialogRelations entries={relations} onAnimeRelationClick={handleAnimeRelationClick} />
 									<AnimeDialogCharacters
 										characterData={characterData}
 										hasCharacterData={hasCharacterData}

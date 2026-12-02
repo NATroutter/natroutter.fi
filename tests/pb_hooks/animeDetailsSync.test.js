@@ -23,7 +23,8 @@ function router(overrides) {
 	const over = overrides || {};
 	return (opts) => {
 		const url = opts.url;
-		if (url.startsWith("https://graphql.anilist.co")) return over.anilist ? over.anilist(opts) : respond(200, anilistRelations);
+		if (url.startsWith("https://graphql.anilist.co"))
+			return over.anilist ? over.anilist(opts) : respond(200, anilistRelations);
 		if (url.includes("/v2/manga/86769")) return respond(200, manga86769);
 		if (url.includes("/v2/manga/")) return respond(404, { error: "not_found" });
 		if (url.includes("/v2/anime/")) return over.mal ? over.mal(opts) : respond(200, malDetails);
@@ -131,7 +132,10 @@ test("handles at most 3 shows per run, never fetched first", () => {
 		{ anime_id: 4, details_fetched_at: ago(50 * 3600000) },
 		{ anime_id: 5 },
 	];
-	const { app } = run({ series, http: router({ anilist: () => respond(200, { data: { Media: { relations: { edges: [] } } } }) }) });
+	const { app } = run({
+		series,
+		http: router({ anilist: () => respond(200, { data: { Media: { relations: { edges: [] } } } }) }),
+	});
 	const fetched = app.records("anime_series").filter((r) => r.get("details_fetched_at") === NOW.toISOString());
 	assert.deepStrictEqual(
 		fetched.map((r) => r.get("anime_id")),
@@ -302,7 +306,11 @@ test("an idle run writes no info line", () => {
 });
 
 test("neither the MAL client id nor the Gotify token reaches a log line or field", () => {
-	const env = { MAL_CLIENT_ID: "mal-client-secret", GOTIFY_URL: "https://gotify.test", GOTIFY_TOKEN: "gotify-token-secret" };
+	const env = {
+		MAL_CLIENT_ID: "mal-client-secret",
+		GOTIFY_URL: "https://gotify.test",
+		GOTIFY_TOKEN: "gotify-token-secret",
+	};
 	const mal = router({ mal: () => respond(500, "oops") });
 	const { app } = run({
 		series: [{ anime_id: 61987, title: "Show", sync_state: {} }],
@@ -363,7 +371,11 @@ test("a cast save made while the details run waits for MAL survives the details 
 
 test("a cast save made before a details failure survives the failure save", () => {
 	const app = createFakeApp({
-		collections: { anime_series: [{ id: "s1", anime_id: 61987, title: "Show" }], anime_characters: [], sync_status: [] },
+		collections: {
+			anime_series: [{ id: "s1", anime_id: 61987, title: "Show" }],
+			anime_characters: [],
+			sync_status: [],
+		},
 		copyOnRead: true,
 	});
 	const cast = loadHook(CAST_HOOK, {
@@ -526,7 +538,13 @@ test("an unexpected error in one show marks it failed and the next show is still
 	const [, , fields] = infoLines(app)[0];
 	assert.strictEqual(fields.updated, 1);
 	assert.strictEqual(fields.failed, 1);
-	assert.deepStrictEqual(fields.shows[0], { anime_id: 1, title: "Broken", result: "failed", error: message, status: 0 });
+	assert.deepStrictEqual(fields.shows[0], {
+		anime_id: 1,
+		title: "Broken",
+		result: "failed",
+		error: message,
+		status: 0,
+	});
 });
 
 const oldManga = {

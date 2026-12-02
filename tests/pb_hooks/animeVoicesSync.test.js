@@ -187,7 +187,8 @@ test("a failing character save marks the show failed without success", () => {
 	});
 	const save = app.save;
 	app.save = (record) => {
-		if (record.collectionName === "anime_characters" && record.get("character_id") === 156096) throw new Error("disk full");
+		if (record.collectionName === "anime_characters" && record.get("character_id") === 156096)
+			throw new Error("disk full");
 		save(record);
 	};
 	const hook = loadHook(HOOK, {
@@ -360,7 +361,9 @@ function castHook(app) {
 }
 
 test("a cast save made while the voices run waits for MAL survives the voices save", () => {
-	const app = copyOnReadApp([seriesRow({ id: "s1", title: "Show", characters: ["old"], cast_fetched_at: ago(48 * 3600000) })]);
+	const app = copyOnReadApp([
+		seriesRow({ id: "s1", title: "Show", characters: ["old"], cast_fetched_at: ago(48 * 3600000) }),
+	]);
 	const cast = castHook(app);
 	let castRuns = 0;
 	const hook = loadHook(HOOK, {
@@ -392,7 +395,9 @@ test("a cast save made while the voices run waits for MAL survives the voices sa
 });
 
 test("a cast save made before a voices failure survives the failure save", () => {
-	const app = copyOnReadApp([seriesRow({ id: "s1", title: "Show", characters: ["old"], cast_fetched_at: ago(48 * 3600000) })]);
+	const app = copyOnReadApp([
+		seriesRow({ id: "s1", title: "Show", characters: ["old"], cast_fetched_at: ago(48 * 3600000) }),
+	]);
 	const cast = castHook(app);
 	const hook = loadHook(HOOK, {
 		app,
@@ -458,7 +463,9 @@ function assertNothingWritten(app, hook, message, series) {
 	const remaining = series.voices_fetched_at ? 0 : 1;
 	assert.strictEqual(summary, `[AnimeVoicesSync] updated 0 shows, 1 failed, ${remaining} still missing voices`);
 	assert.strictEqual(fields.failed, 1);
-	assert.deepStrictEqual(fields.shows, [{ anime_id: 61987, title: "Show", result: "failed", error: message, status: 200 }]);
+	assert.deepStrictEqual(fields.shows, [
+		{ anime_id: 61987, title: "Show", result: "failed", error: message, status: 200 },
+	]);
 	const errors = errorLines(app);
 	assert.strictEqual(errors.length, 1);
 	assert.deepStrictEqual(errors[0][2], { anime_id: 61987, title: "Show", status: 200, error: message });
@@ -534,7 +541,13 @@ test("an unexpected error in one show marks it failed and the next show is still
 	const [, , fields] = infoLines(app)[0];
 	assert.strictEqual(fields.failed, 1);
 	assert.strictEqual(fields.updated, 1);
-	assert.deepStrictEqual(fields.shows[0], { anime_id: 1, title: "Broken", result: "failed", error: message, status: 0 });
+	assert.deepStrictEqual(fields.shows[0], {
+		anime_id: 1,
+		title: "Broken",
+		result: "failed",
+		error: message,
+		status: 0,
+	});
 	assert.strictEqual(statusOf(app, "voices").get("consecutive_failures"), 1);
 });
 
