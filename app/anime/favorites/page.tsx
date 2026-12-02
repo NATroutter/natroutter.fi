@@ -1,8 +1,7 @@
 import type { Metadata } from "next";
 import AnimeFavorites from "@/app/anime/favorites/AnimeFavorites";
 import { ContentError } from "@/components/error";
-import { getFavorites } from "@/lib/anime-api";
-import { getAnimeData } from "@/lib/database";
+import { getAnimeData, getFavorites } from "@/lib/database";
 
 export const metadata: Metadata = {
 	title: "Anime Favorite",

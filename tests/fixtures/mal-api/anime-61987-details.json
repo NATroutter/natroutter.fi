@@ -1,0 +1,105 @@
+{
+  "id": 61987,
+  "title": "Kusuriya no Hitorigoto 3rd Season",
+  "main_picture": {
+    "medium": "https://cdn.myanimelist.net/images/anime/1028/160277.jpg",
+    "large": "https://cdn.myanimelist.net/images/anime/1028/160277l.jpg"
+  },
+  "status": "currently_airing",
+  "related_anime": [
+    {
+      "node": {
+        "id": 58514,
+        "title": "Kusuriya no Hitorigoto 2nd Season",
+        "main_picture": {
+          "medium": "https://cdn.myanimelist.net/images/anime/1025/147458.webp",
+          "large": "https://cdn.myanimelist.net/images/anime/1025/147458l.webp"
+        }
+      },
+      "relation_type": "prequel",
+      "relation_type_formatted": "Prequel"
+    },
+    {
+      "node": {
+        "id": 62841,
+        "title": "Kusuriya no Hitorigoto 3rd Season Part 2",
+        "main_picture": {
+          "medium": "https://cdn.myanimelist.net/images/anime/1667/152812.jpg",
+          "large": "https://cdn.myanimelist.net/images/anime/1667/152812l.jpg"
+        }
+      },
+      "relation_type": "sequel",
+      "relation_type_formatted": "Sequel"
+    },
+    {
+      "node": {
+        "id": 65097,
+        "title": "AIYOU",
+        "main_picture": {
+          "medium": "https://cdn.myanimelist.net/images/anime/1900/160353.jpg",
+          "large": "https://cdn.myanimelist.net/images/anime/1900/160353l.jpg"
+        }
+      },
+      "relation_type": "other",
+      "relation_type_formatted": "Other"
+    },
+    {
+      "node": {
+        "id": 65119,
+        "title": "Maomao no Hitorigoto 3rd Season",
+        "main_picture": {
+          "medium": "https://cdn.myanimelist.net/images/anime/1870/160412.jpg",
+          "large": "https://cdn.myanimelist.net/images/anime/1870/160412l.jpg"
+        }
+      },
+      "relation_type": "other",
+      "relation_type_formatted": "Other"
+    },
+    {
+      "node": {
+        "id": 65189,
+        "title": "Kumo wo Nuke Kazashimo e Watashi dake",
+        "main_picture": {
+          "medium": "https://cdn.myanimelist.net/images/anime/1474/160536.jpg",
+          "large": "https://cdn.myanimelist.net/images/anime/1474/160536l.jpg"
+        }
+      },
+      "relation_type": "other",
+      "relation_type_formatted": "Other"
+    }
+  ],
+  "videos": [
+    {
+      "id": 19834,
+      "title": "PV 2",
+      "url": "https://youtu.be/YvNvvUeCztE",
+      "created_at": 1790349024000,
+      "updated_at": 1790349024000,
+      "thumbnail": "https://i.ytimg.com/vi/YvNvvUeCztE/mqdefault.jpg"
+    },
+    {
+      "id": 19799,
+      "title": "PV 1 (English sub ver.)",
+      "url": "https://youtu.be/9aFlpf00KZs",
+      "created_at": 1789767881000,
+      "updated_at": 1789767881000,
+      "thumbnail": "https://i.ytimg.com/vi/9aFlpf00KZs/mqdefault.jpg"
+    },
+    {
+      "id": 19593,
+      "title": "PV 1",
+      "url": "https://youtu.be/9rProUQlD-I",
+      "created_at": 1786794175000,
+      "updated_at": 1786794175000,
+      "thumbnail": "https://i.ytimg.com/vi/9rProUQlD-I/mqdefault.jpg"
+    },
+    {
+      "id": 17009,
+      "title": "Announcement PV",
+      "url": "https://youtu.be/a4j4V8iZ_wg",
+      "created_at": 1751641682000,
+      "updated_at": 1751641682000,
+      "thumbnail": "https://i.ytimg.com/vi/a4j4V8iZ_wg/mqdefault.jpg"
+    }
+  ]
+}

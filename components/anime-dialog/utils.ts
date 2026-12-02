@@ -1,15 +1,9 @@
-export function getTrailerEmbedUrl(embedUrl?: string | null, autoplay = false): string | undefined {
-	if (!embedUrl) {
+export function getYoutubeEmbedUrl(videoId: string | null | undefined, autoplay = false): string | undefined {
+	if (!videoId) {
 		return undefined;
 	}
 
-	try {
-		const url = new URL(embedUrl);
-		url.searchParams.set("autoplay", autoplay ? "1" : "0");
-		return url.toString();
-	} catch {
-		return embedUrl;
-	}
+	return `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=${autoplay ? "1" : "0"}`;
 }
 
 export function getRelationTypeBadgeStyle(type: string): string {
